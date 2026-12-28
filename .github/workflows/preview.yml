@@ -1,0 +1,62 @@
+name: Publish existing preview
+on:
+  push:
+    branches: [main]
+    paths: [docs/preview.json]
+  workflow_dispatch:
+
+permissions:
+  actions: read
+  contents: write
+
+jobs:
+  preview:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check the source build and version
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          run="$(jq -er .run docs/preview.json)"
+          version="$(cat VERSION)"
+          [[ "$run" =~ ^[0-9]+$ && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$RUNNER_TEMP/run.json"
+          jq -e '.head_branch=="main" and .event=="push" and .path==".github/workflows/android.yml"' "$RUNNER_TEMP/run.json"
+          test "$(jq -r .head_sha "$RUNNER_TEMP/run.json")" = "$(jq -er .commit docs/preview.json)"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@v4
+        with:
+          name: modrive-arm64
+          path: preview
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run }}
+      - name: Publish the exact APK, retaining older releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.source.outputs.version }}
+          RUN: ${{ steps.source.outputs.run }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          file="MODRIVE-$VERSION-arm64.apk"
+          sha="$(jq -er .sha256 docs/preview.json)"
+          [[ "$sha" =~ ^[a-f0-9]{64}$ ]]
+          echo "$sha  $file" > preview/build/SHA256SUMS
+          (cd preview/build && sha256sum --check SHA256SUMS)
+          if gh release view "$tag" > /dev/null 2>&1 || gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/$tag" > /dev/null 2>&1; then
+            echo "Version already exists, leaving it intact."
+            exit 0
+          fi
+          echo "**Предварительная сборка для тестирования.** Проверка запуска и интерфейса выполняется отдельно. Возможны сбои на отдельных устройствах." > notes.md
+          echo "Состояние проверки — [GitHub Actions](https://github.com/$GITHUB_REPOSITORY/actions/runs/$RUN). Известные ограничения — [PROGRESS.md](https://github.com/$GITHUB_REPOSITORY/blob/main/PROGRESS.md)." >> notes.md
+          cat preview/docs/release.md preview/build/signature.txt >> notes.md
+          gh release create "$tag" "preview/build/$file" preview/build/SHA256SUMS --target "$GITHUB_SHA" \
+            --prerelease --title "MODRIVE $tag · Android ARM64" --notes-file notes.md
