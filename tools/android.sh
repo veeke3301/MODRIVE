@@ -3,7 +3,7 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 version="$(cat VERSION)"
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-alpha)?$ ]]
 grep -Fxq "config/version=\"$version\"" project.godot
 grep -Fxq "version/name=\"$version\"" export_presets.cfg
 : "${ANDROID_HOME:?Set ANDROID_HOME to the SDK root}"

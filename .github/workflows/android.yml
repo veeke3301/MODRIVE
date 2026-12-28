@@ -9,7 +9,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: modrive-android-release
+  group: modrive-android-${{ github.sha }}
   cancel-in-progress: false
 
 jobs:
@@ -25,7 +25,7 @@ jobs:
       - id: version
         run: |
           version="$(cat VERSION)"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-alpha)?$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Install pinned Godot editor and Android export templates
         run: bash tools/install_ci.sh
@@ -68,9 +68,40 @@ jobs:
           path: evidence/
           retention-days: 7
 
+  # Alpha is explicitly for manual installation while the emulator checks run.
+  alpha:
+    needs: verify
+    if: github.ref == 'refs/heads/main' && endsWith(needs.verify.outputs.version, '-alpha')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: modrive-arm64
+      - name: Publish signed Alpha for manual testing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          (cd build && sha256sum --check SHA256SUMS)
+          if gh release view "$tag" > /dev/null 2>&1 || gh api "repos/$GH_REPO/git/ref/tags/$tag" > /dev/null 2>&1; then
+            echo "Keeping the existing version."
+            exit 0
+          fi
+          cat docs/release.md build/signature.txt > notes.md
+          echo "" >> notes.md
+          echo "[Журнал проверки Android 15](https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID)" >> notes.md
+          gh release create "$tag" "build/MODRIVE-$VERSION-arm64.apk" build/SHA256SUMS \
+            --target "$GITHUB_SHA" --prerelease --title "MODRIVE ${VERSION%-alpha} Alpha" --notes-file notes.md
+
   release:
     needs: [verify, device]
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && !endsWith(needs.verify.outputs.version, '-alpha')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
