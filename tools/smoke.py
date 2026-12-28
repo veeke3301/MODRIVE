@@ -1,18 +1,27 @@
 """Exercise the published binary through real ADB touch events and inspect actual frames."""
 import io
 import subprocess
+import sys
 import time
 from pathlib import Path
 from PIL import Image, ImageStat
 
 APP = 'org.modrive.sandbox'
-OUT = Path('evidence')
-OUT.mkdir(exist_ok=True)
+OUT = Path(sys.argv[1] if len(sys.argv) > 1 else 'evidence')
+OUT.mkdir(parents=True, exist_ok=True)
 
 
 def adb(*args, binary=False):
     data = subprocess.check_output(['adb', *map(str, args)], timeout=25)
     return data if binary else data.decode().strip()
+
+
+def process_id():
+    try:
+        return adb('shell', 'pidof', APP)
+    except subprocess.CalledProcessError:
+        (OUT/'process_exit.png').write_bytes(adb('exec-out', 'screencap', '-p', binary=True))
+        raise RuntimeError('MODRIVE exited. See exit-info.log, window.log and crash.log.') from None
 
 
 def samples(frame, bounds):
@@ -36,7 +45,8 @@ def capture(name, condition, seconds=30):
     end = time.monotonic()+seconds
     while True:
         time.sleep(2)
-        assert adb('shell', 'pidof', APP) == pid, 'Process restarted'
+        if process_id() != pid:
+            raise RuntimeError('MODRIVE restarted during '+name)
         data = adb('exec-out', 'screencap', '-p', binary=True)
         (OUT/(name+'.png')).write_bytes(data)
         frame = Image.open(io.BytesIO(data)).convert('RGB')
@@ -65,8 +75,7 @@ def section(name, x, y):
 
 
 time.sleep(4)
-pid = adb('shell', 'pidof', APP)
-assert pid, 'No running APK'
+pid = process_id()
 menu = capture('menu', home_visible, 80)
 width, height = menu.size
 for name, x, y in [('garage',225,335), ('maps',225,415), ('mods',225,495),

@@ -3,6 +3,21 @@
 set -euo pipefail
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 mkdir -p evidence
+package=org.modrive.sandbox
+version=$(cat VERSION)
+apk="MODRIVE-$version-arm64.apk"
+(cd build && sha256sum --check SHA256SUMS)
+# A rebuild may have a different signing key. Keep the published binary as a
+# separate regression case while this is the current version.
+published=""
+if [[ "$version" == 0.0.1-alpha ]]; then
+  published="$RUNNER_TEMP/$apk"
+  curl --fail --location --retry 3 --max-time 120 \
+    "https://github.com/veeke3301/MODRIVE/releases/download/v$version/$apk" -o "$published"
+  echo "a8b53b45dea78f09ae4c58e33658246b6d3619dc43531d099bbb1d30eee7c74a  $published" | sha256sum -c -
+  signer=$(find "$ANDROID_HOME/build-tools" -type f -name apksigner | sort -V | tail -1)
+  "$signer" verify --print-certs "$published"
+fi
 if [[ ! -w /dev/kvm ]]; then
   sudo chgrp "$(id -gn)" /dev/kvm
   sudo chmod g+rw /dev/kvm
@@ -42,19 +57,33 @@ disk.dataPartition.size=6G
 showDeviceFrame=no
 AVD
 emulator -list-avds | grep -Fx smoke
+# Only target the temporary AVD created above.
+export ANDROID_SERIAL=emulator-5556
 adb start-server
-emulator @smoke -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
+emulator @smoke -port 5556 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
   -gpu swangle -feature -Vulkan -cores 2 -memory 2560 -skin 720x1280 \
   > evidence/emulator.log 2>&1 &
 emu=$!
+out=evidence
+diagnostics() {
+  timeout 10 adb logcat -d -s godot:V Godot:V AndroidRuntime:E > "$out/runtime.log" || true
+  timeout 10 adb logcat -d -s ActivityTaskManager:I ActivityManager:I WindowManager:I libc:F DEBUG:F > "$out/window.log" || true
+  timeout 10 adb logcat -b crash -d > "$out/crash.log" || true
+  timeout 10 adb shell dumpsys activity activities > "$out/activities.log" || true
+  timeout 10 adb shell dumpsys activity exit-info "$package" > "$out/exit-info.log" || true
+}
 cleanup() {
-  timeout 10 adb logcat -d -s godot:V Godot:V AndroidRuntime:E > evidence/runtime.log || true
-  timeout 10 adb logcat -b crash -d > evidence/crash.log || true
-  timeout 10 adb shell dumpsys activity activities > evidence/activities.log || true
-  tail -80 evidence/runtime.log || true
-  head -75 evidence/crash.log || true
-  tail -20 evidence/emulator.log || true
+  local result=$?
+  diagnostics
+  if (( result != 0 )); then
+    tail -65 "$out/runtime.log" || true
+    head -60 "$out/crash.log" || true
+    head -40 "$out/exit-info.log" || true
+    grep -F "$package" "$out/window.log" | tail -24 || true
+    tail -10 evidence/emulator.log || true
+  fi
   kill "$emu" || true
+  exit "$result"
 }
 trap cleanup EXIT
 for i in {1..100}; do
@@ -68,12 +97,46 @@ adb shell wm dismiss-keyguard
 adb shell settings put system screen_off_timeout 900000
 adb shell getprop ro.product.cpu.abilist | grep -F arm64-v8a
 adb shell getprop ro.dalvik.vm.native.bridge
-(cd build && sha256sum --check SHA256SUMS)
-adb install --no-streaming build/MODRIVE-*.apk
-adb shell pm path org.modrive.sandbox
-adb logcat -c
-adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p org.modrive.sandbox
-timeout 330 "$RUNNER_TEMP/screen-tests/bin/python" -u tools/smoke.py
-adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*org.modrive.sandbox'
-adb logcat -d -s godot:V Godot:V AndroidRuntime:E > evidence/runtime.log
-if grep -E 'SCRIPT ERROR:|FATAL EXCEPTION|Failed to load script|SHADER ERROR:|Program linking failed|shader failed to compile' evidence/runtime.log; then exit 1; fi
+# Avoid recreating the Activity while Godot is constructing its first surface.
+# Configure the emulator display only. Do not change project rendering settings.
+adb shell wm user-rotation lock 1
+adb shell wm fixed-to-user-rotation enabled
+python="$RUNNER_TEMP/screen-tests/bin/python"
+"$python" - <<'PYTHON'
+import io, subprocess, time
+from PIL import Image
+stable = 0
+for _ in range(25):
+    time.sleep(1)
+    data = subprocess.check_output(['adb', 'exec-out', 'screencap', '-p'], timeout=10)
+    size = Image.open(io.BytesIO(data)).size
+    stable = stable + 1 if size == (1280, 720) else 0
+    if stable >= 2:
+        print('Landscape ready:', size)
+        break
+else:
+    raise SystemExit(f'Emulator did not settle in landscape: {size}')
+PYTHON
+
+check_apk() {
+  local file=$1
+  out="evidence/$2"
+  mkdir -p "$out"
+  sha256sum "$file" | tee "$out/apk.sha256"
+  adb install --no-streaming "$file"
+  adb shell pm path "$package"
+  adb logcat -c
+  adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$package"
+  timeout 330 "$python" -u tools/smoke.py "$out"
+  diagnostics
+  grep -E '(mResumedActivity|topResumedActivity).*org.modrive.sandbox' "$out/activities.log"
+  if grep -E 'SCRIPT ERROR:|FATAL EXCEPTION|Failed to load script|SHADER ERROR:|Program linking failed|shader failed to compile' "$out/runtime.log"; then exit 1; fi
+}
+if [[ -n "$published" ]]; then
+  check_apk "$published" published
+  if cmp -s "$published" "build/$apk"; then exit 0; fi
+  # Different preview keys cannot be installed over each other. Only reset our CI AVD.
+  [[ "$(adb emu avd name | head -1 | tr -d '\r')" == smoke ]]
+  adb uninstall "$package"
+fi
+check_apk "build/$apk" candidate
