@@ -80,6 +80,14 @@ func run() -> void:
 	for i in 3: await process_frame
 	var ui = app.ui
 	expect(ui.screen=="home" and ui.hitboxes.has("play"),"dashboard ready")
+	# Hit the actual touch rectangles, including the return button on each panel.
+	for tab in ["garage","maps","mods","settings","import"]:
+		tap_button(ui,tab)
+		for frame in 2: await process_frame
+		expect(ui.screen==tab and ui.hitboxes.has("home"),"open "+tab+" by touch")
+		tap_button(ui,"home")
+		for frame in 2: await process_frame
+		expect(ui.screen=="home" and ui.hitboxes.has("play"),"return from "+tab)
 	ui.activate("garage")
 	await process_frame
 	ui.activate("paint:2")
@@ -98,6 +106,63 @@ func run() -> void:
 	expect(ui.touches.is_empty() and app.driver.stopped,"pause resets controls")
 	ui.activate("leave")
 	expect(ui.screen=="home" and app.driver==null and app.car!=null,"return to studio")
-	app.free()
+	# Exercise the file dialog callback with real fixtures. Android's system picker
+	# itself needs a device. test.sh isolates user:// from the owner's garage.
+	if OS.get_environment("XDG_DATA_HOME")==dir.path_join("userdata"):
+		await test_restore(app,dir)
+	else:
+		app.free()
 	print("MODRIVE tests: %d checks, %d failures" % [count,failures])
 	quit(1 if failures else 0)
+
+func tap_button(ui, id:String) -> void:
+	if not ui.hitboxes.has(id):
+		expect(false,"missing button "+id)
+		return
+	var position:Vector2 = ui.hitboxes[id].get_center()
+	ui.pointer(7,position,true)
+	ui.pointer(7,position,false)
+
+func test_restore(app, dir:String) -> void:
+	for file in ["car.glb","field.zip","seat.zip"]:
+		await app.import_file(dir.path_join(file))
+		expect(not app.busy and app.ui.screen=="mods" and not app.store.last_report.error,"file callback "+file)
+	var cars:Array = app.list_content("car")
+	if cars.size()!=2:
+		expect(false,"one imported car alongside the demo")
+		app.free()
+		return
+	var car_id:String = cars[1]
+	app.choose(car_id,"car")
+	app.choose("field","map")
+	app.choose("seat","interior")
+	await app.import_file(dir.path_join("broken.glb"))
+	expect(not app.busy and app.store.last_report.error and app.store.catalog.size()==3,"failure leaves garage intact")
+	app.free()
+	var restored = load("res://app/Main.tscn").instantiate()
+	root.add_child(restored)
+	for i in 3: await process_frame
+	expect(restored.settings.car==car_id and restored.settings.map=="field" and restored.settings.interior=="seat","garage selection survives restart")
+	var ui = restored.ui
+	tap_button(ui,"play")
+	for i in 4: await process_frame
+	if not restored.driver:
+		expect(false,"restored setup starts a drive")
+		restored.free()
+		return
+	expect(restored.driver.interior!=null and restored.driver.spawn_pose.origin.z==10.0,"drive uses saved map and interior")
+	tap_button(ui,"camera")
+	tap_button(ui,"camera")
+	expect(restored.driver.interior!=null and restored.driver.interior.visible,"touch switches to interior")
+	ui.pointer(8,ui.hitboxes.hold_gas.get_center(),true)
+	restored.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	restored.notification(Node.NOTIFICATION_APPLICATION_PAUSED)
+	restored.notification(Node.NOTIFICATION_APPLICATION_RESUMED)
+	expect(ui.screen=="pause" and ui.touches.is_empty() and restored.driver.stopped,"background releases gas and keeps the drive paused")
+	restored.back()
+	expect(ui.screen=="drive" and not restored.driver.stopped,"resume via system back")
+	restored.back()
+	for i in 2: await process_frame
+	tap_button(ui,"leave")
+	expect(ui.screen=="home" and restored.driver==null and restored.settings.car==car_id,"restored drive returns to garage")
+	restored.free()

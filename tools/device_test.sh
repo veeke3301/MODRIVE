@@ -97,26 +97,34 @@ adb shell wm dismiss-keyguard
 adb shell settings put system screen_off_timeout 900000
 adb shell getprop ro.product.cpu.abilist | grep -F arm64-v8a
 adb shell getprop ro.dalvik.vm.native.bridge
-# Avoid recreating the Activity while Godot is constructing its first surface.
-# Configure the emulator display only. Do not change project rendering settings.
-adb shell wm user-rotation lock 1
-adb shell wm fixed-to-user-rotation enabled
 python="$RUNNER_TEMP/screen-tests/bin/python"
-"$python" - <<'PYTHON'
-import io, subprocess, time
+wait_for_screen() {
+  "$python" - "$1" "$2" <<'PYTHON'
+import io, subprocess, sys, time
 from PIL import Image
+wanted = tuple(map(int, sys.argv[1:]))
 stable = 0
 for _ in range(25):
     time.sleep(1)
     data = subprocess.check_output(['adb', 'exec-out', 'screencap', '-p'], timeout=10)
     size = Image.open(io.BytesIO(data)).size
-    stable = stable + 1 if size == (1280, 720) else 0
+    stable = stable + 1 if size == wanted else 0
     if stable >= 2:
-        print('Landscape ready:', size)
+        print('Screen ready:', size)
         break
 else:
-    raise SystemExit(f'Emulator did not settle in landscape: {size}')
+    raise SystemExit(f'Emulator did not settle at {wanted}: {size}')
 PYTHON
+}
+
+launch_game() {
+  adb logcat -c
+  adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$package"
+  timeout 330 "$python" -u tools/smoke.py "$out" "$@"
+  diagnostics
+  grep -E '(mResumedActivity|topResumedActivity).*org.modrive.sandbox' "$out/activities.log"
+  if grep -E 'SCRIPT ERROR:|FATAL EXCEPTION|Failed to load script|SHADER ERROR:|Program linking failed|shader failed to compile' "$out/runtime.log"; then exit 1; fi
+}
 
 check_apk() {
   local file=$1
@@ -125,12 +133,20 @@ check_apk() {
   sha256sum "$file" | tee "$out/apk.sha256"
   adb install --no-streaming "$file"
   adb shell pm path "$package"
-  adb logcat -c
-  adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p "$package"
-  timeout 330 "$python" -u tools/smoke.py "$out"
-  diagnostics
-  grep -E '(mResumedActivity|topResumedActivity).*org.modrive.sandbox' "$out/activities.log"
-  if grep -E 'SCRIPT ERROR:|FATAL EXCEPTION|Failed to load script|SHADER ERROR:|Program linking failed|shader failed to compile' "$out/runtime.log"; then exit 1; fi
+  # First isolate renderer startup, then reproduce a portrait-to-landscape launch.
+  adb shell wm user-rotation lock 1
+  adb shell wm fixed-to-user-rotation enabled
+  wait_for_screen 1280 720
+  launch_game
+  if [[ "$2" == published ]]; then
+    out="evidence/$2-portrait"
+    mkdir -p "$out"
+    adb shell am force-stop "$package"
+    adb shell wm fixed-to-user-rotation default
+    adb shell wm user-rotation lock 0
+    wait_for_screen 720 1280
+    launch_game --menu-only
+  fi
 }
 if [[ -n "$published" ]]; then
   check_apk "$published" published
