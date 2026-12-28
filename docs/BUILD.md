@@ -33,7 +33,7 @@ adb install build/MODRIVE-0.1.0-arm64.apk
 
 ## Версии и подпись
 
-Каждая рабочая версия сохраняется коммитом. Увеличьте VERSION, config/version в project.godot, version/name и целочисленный version/code в export_presets.cfg. Обновите docs/release.md. Попадание изменения VERSION в main запускает Android ARM64. Проверка установки использует Android 11 Google APIs x86_64 и трансляцию arm64-v8a, затем публикуется отдельный предварительный выпуск с тегом vX.Y.Z, APK и SHA256SUMS. Существующие теги и выпуски не перезаписываются. Скриншоты и журнал эмулятора доступны в артефакте android-test.
+Каждая рабочая версия сохраняется коммитом. Увеличьте VERSION, config/version в project.godot, version/name и целочисленный version/code в export_presets.cfg. Обновите docs/release.md. Изменение VERSION, инструментов сборки или самого процесса в main запускает Android ARM64. Проверка установки использует Android 11 Google APIs x86_64 и трансляцию arm64-v8a, затем публикуется отдельный предварительный выпуск с тегом vX.Y.Z, APK и SHA256SUMS. Существующие теги и выпуски не перезаписываются. Скриншоты и журнал эмулятора доступны в артефакте android-test.
 
 Для постоянной подписи задайте в GitHub Actions Secrets MODRIVE_KEYSTORE_B64 (двоичный keystore в base64), MODRIVE_ALIAS и MODRIVE_PASSWORD (одинаковый пароль ключа и хранилища). Локально поддерживаются одноимённые переменные окружения. Не помещайте ключи, пароли и их копии в Git.
 
