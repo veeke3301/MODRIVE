@@ -9,7 +9,7 @@
 | Manrope Bold | [Manrope Project](https://github.com/googlefonts/manrope) · [файл](art/fonts/manrope/Manrope_700Bold.ttf) | SIL OFL 1.1 · [OFL.txt](art/fonts/manrope/OFL.txt) |
 | Godot 4.8 Standard и компоненты шаблона Android | [Godot 4.8 stable](https://github.com/godotengine/godot/releases/tag/4.8-stable) · [установка в CI](tools/install_ci.sh) | MIT для движка, лицензии отдельных компонентов в [THIRD_PARTY.txt](THIRD_PARTY.txt) |
 
-Для этапа 2 [генератор проверочных данных](tests/fixtures.py) формирует собственные минимальные сетки, PNG, блок DDS и тишину PCM. Эти временные данные не поставляются в игре. Модели, материалы, звук и код коммерческих игр в проект не добавлены.
+Для этапа 2 [генератор проверочных данных](tests/fixtures.py) формирует собственные минимальные сетки, PNG, блок DDS и тишину PCM. [Проверка плотной геометрии](tests/dense_geometry.py) математически строит эллипсоид для измерения нагрузки. Эти временные данные не поставляются в игре. Модели, материалы, звук и код коммерческих игр в проект не добавлены.
 
 Расходы на новые ассеты на этом этапе — 0 ₽. В документации добавлен [кадр проверки Android](docs/android-0.0.1-alpha.png) из [запуска проекта](https://github.com/veeke3301/MODRIVE/actions/runs/52405642404) от 29 декабря 2026 года. Исходный PNG без изменений, в APK не входит.
 
