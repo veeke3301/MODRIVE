@@ -9,7 +9,37 @@ if [[ ! -w /dev/kvm ]]; then
 fi
 image='system-images;android-30;google_apis;x86_64'
 sdkmanager --install 'emulator' "$image"
-echo no | avdmanager create avd --name smoke --package "$image" --device pixel_2
+# SDK tools and the emulator may use different default directories on Linux.
+export ANDROID_USER_HOME="$RUNNER_TEMP/modrive-android"
+export ANDROID_EMULATOR_HOME="$ANDROID_USER_HOME"
+export ANDROID_AVD_HOME="$ANDROID_USER_HOME/avd"
+mkdir -p "$ANDROID_AVD_HOME/smoke.avd"
+cat > "$ANDROID_AVD_HOME/smoke.ini" <<AVD
+avd.ini.encoding=UTF-8
+path=$ANDROID_AVD_HOME/smoke.avd
+target=android-30
+AVD
+cat > "$ANDROID_AVD_HOME/smoke.avd/config.ini" <<AVD
+AvdId=smoke
+avd.ini.displayname=smoke
+abi.type=x86_64
+hw.cpu.arch=x86_64
+hw.cpu.ncore=2
+hw.ramSize=2560
+hw.lcd.height=1280
+hw.lcd.width=720
+hw.lcd.density=240
+hw.gpu.enabled=yes
+hw.gpu.mode=swiftshader_indirect
+hw.keyboard=yes
+hw.audioInput=no
+image.sysdir.1=system-images/android-30/google_apis/x86_64/
+tag.id=google_apis
+tag.display=Google APIs
+disk.dataPartition.size=6G
+showDeviceFrame=no
+AVD
+emulator -list-avds | grep -Fx smoke
 adb start-server
 emulator @smoke -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
   -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 2560 -skin 720x1280 \
@@ -22,7 +52,12 @@ cleanup() {
   kill "$emu" || true
 }
 trap cleanup EXIT
-timeout 240 bash -c 'adb wait-for-device; until adb shell getprop sys.boot_completed | grep -q 1; do sleep 2; done'
+for i in {1..100}; do
+  kill -0 "$emu" || exit 1
+  if timeout 4 adb shell getprop sys.boot_completed 2>/dev/null | grep -q 1; then break; fi
+  sleep 2
+done
+timeout 10 adb shell getprop sys.boot_completed | grep -q 1
 adb shell input keyevent 82
 adb shell getprop ro.product.cpu.abilist | grep -F arm64-v8a
 adb shell getprop ro.dalvik.vm.native.bridge
