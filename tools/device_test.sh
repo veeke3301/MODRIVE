@@ -30,7 +30,7 @@ hw.lcd.height=1280
 hw.lcd.width=720
 hw.lcd.density=240
 hw.gpu.enabled=yes
-hw.gpu.mode=swiftshader_indirect
+hw.gpu.mode=swangle
 hw.keyboard=yes
 hw.audioInput=no
 image.sysdir.1=system-images/android-30/google_apis/x86_64/
@@ -42,12 +42,15 @@ AVD
 emulator -list-avds | grep -Fx smoke
 adb start-server
 emulator @smoke -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
-  -gpu swiftshader_indirect -feature -Vulkan -cores 2 -memory 2560 -skin 720x1280 \
+  -gpu swangle -feature -Vulkan -cores 2 -memory 2560 -skin 720x1280 \
   > evidence/emulator.log 2>&1 &
 emu=$!
 cleanup() {
   timeout 10 adb logcat -d -s godot:V Godot:V AndroidRuntime:E > evidence/runtime.log || true
+  timeout 10 adb logcat -b crash -d > evidence/crash.log || true
+  timeout 10 adb shell dumpsys activity activities > evidence/activities.log || true
   tail -80 evidence/runtime.log || true
+  head -75 evidence/crash.log || true
   tail -20 evidence/emulator.log || true
   kill "$emu" || true
 }
@@ -64,15 +67,16 @@ adb shell getprop ro.dalvik.vm.native.bridge
 (cd build && sha256sum --check SHA256SUMS)
 adb install --no-streaming build/MODRIVE-*.apk
 adb shell pm path org.modrive.sandbox
+adb logcat -c
 adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p org.modrive.sandbox
 sleep 20
+adb exec-out screencap -p > evidence/menu.png
 adb shell pidof org.modrive.sandbox
 adb shell dumpsys activity activities | grep -E 'mResumedActivity.*org.modrive.sandbox'
-adb exec-out screencap -p > evidence/menu.png
 # Enter starts the built-in drive without the need for any imported user content.
 adb shell input keyevent KEYCODE_ENTER
 sleep 12
 adb shell pidof org.modrive.sandbox
 adb exec-out screencap -p > evidence/track.png
 adb logcat -d -s godot:V Godot:V AndroidRuntime:E > evidence/runtime.log
-if grep -E 'SCRIPT ERROR:|FATAL EXCEPTION|Failed to load script|SHADER ERROR:' evidence/runtime.log; then exit 1; fi
+if grep -E 'SCRIPT ERROR:|FATAL EXCEPTION|Failed to load script|SHADER ERROR:|Program linking failed|shader failed to compile' evidence/runtime.log; then exit 1; fi

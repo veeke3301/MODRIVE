@@ -65,7 +65,7 @@ func apply_quality(quality: int) -> void:
 	var viewport := get_viewport()
 	viewport.scaling_3d_scale = [0.7,0.88,1.0][quality]
 	viewport.msaa_3d = Viewport.MSAA_2X if quality == 2 else Viewport.MSAA_DISABLED
-	viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if quality != 2 else Viewport.SCREEN_SPACE_AA_DISABLED
+	viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if quality != 2 and RenderingServer.get_current_rendering_method() != "gl_compatibility" else Viewport.SCREEN_SPACE_AA_DISABLED
 	env.fog_enabled = quality == 1 or (studio and quality == 2)
 	if air: air.visible = quality==2 and RenderingServer.get_current_rendering_method()!="forward_plus"
 	env.glow_enabled = quality > 0
