@@ -6,6 +6,9 @@ var builder
 var selected:={}
 var declared:={}
 var keep:={}
+var transforms:={}
+var observed:={}
+var found_parts:={}
 var parts:={}
 var paints:={}
 var by_file:={}
@@ -24,8 +27,11 @@ func parse(file:String) -> Dictionary:
 	if json.parse(text)!=OK:
 		# Remove comments outside strings. Some JBeam tables omit commas between rows.
 		var clean:=""
+		var count:=0
 		var offset:=0
 		for hit in patterns.search_all(text):
+			count+=1
+			if count>120000 or pack.job.cancelled(): return {}
 			if hit.get_string().begins_with('"'): continue
 			clean+=text.substr(offset,hit.get_start()-offset)
 			offset=hit.get_end()
@@ -87,6 +93,7 @@ func read(source, output) -> bool:
 		if pack.job.cancelled(): return false
 		var records:=parse(path)
 		for key in records:
+			found_parts[key]=true
 			var part=records[key]
 			if not part is Dictionary or not part.get("flexbodies") is Array: continue
 			var slot=part.get("slotType","")
@@ -95,12 +102,35 @@ func read(source, output) -> bool:
 				if not row is Array or not row or not row[0] is String or row[0]=="mesh": continue
 				var name:String=row[0].to_lower()
 				declared[name]=true
-				if include: keep[name]=true
+				if not include: continue
+				keep[name]=true
+				if row.size()>2 and row[2] is Dictionary:
+					var op:Dictionary=row[2]
+					var pos:=axis(op.get("pos"),Vector3.ZERO)
+					var rot:=axis(op.get("rot"),Vector3.ZERO)*(PI/180.0)
+					var scale:=axis(op.get("scale"),Vector3.ONE)
+					if scale.x*scale.y*scale.z!=0:
+						transforms[name]=Transform3D(Basis.from_euler(rot).scaled_local(scale),pos)
+	for id in selected:
+		if not found_parts.has(id): report.warn("Нет описания детали JBeam · "+str(id).left(96))
 	if tables and not declared: report.warn("Нет читаемых flexbodies. Использованы видимые сетки DAE.")
 	return not report.error
 
+static func axis(raw, fallback:Vector3) -> Vector3:
+	if not raw is Dictionary: return fallback
+	var result:=fallback
+	for i in 3:
+		var v=raw.get(["x","y","z"][i])
+		if (v is float or v is int) and is_finite(v) and absf(v)<10000: result[i]=v
+	return result
+
+func finish() -> void:
+	for name in keep:
+		if not observed.has(name): report.warn("Нет сетки для детали · "+name.left(96))
+
 func accept(label:String) -> bool:
 	var name:=label.to_lower()
+	observed[name]=true
 	if name.begins_with("colmesh") or name.begins_with("collision_"): return false
 	if declared.has(name) and not keep.has(name):
 		skip_count+=1

@@ -105,7 +105,9 @@ func update_camera(delta:float, snap:=false) -> void:
 		eye += follow.z*maxf(7.1,1.60*extent.z)+Vector3.UP*(1.54+extent.y)
 		focus += Vector3.UP*(extent.y*0.39)-follow.z*3.1
 	elif cockpit:
-		eye += basis*Vector3(-extent.x*0.19,extent.y*0.82,0.08)
+		var seat:=Vector3(-extent.x*0.19,extent.y*0.82,0.08)
+		if not interior and model.has_meta("driver_position"): seat=model.get_meta("driver_position")
+		eye += basis*seat
 		focus = eye-basis.z*8.0-Vector3.UP*0.4
 	else:
 		eye += basis*Vector3(0,extent.y*0.92,-extent.z*0.32)

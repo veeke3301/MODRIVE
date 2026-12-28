@@ -23,6 +23,7 @@ func convert(pack) -> PackedByteArray:
 			if pack.job.cancelled(): return empty
 			pack.job.step("DAE · %d из %d" % [i+1,pack.models.size()],52+int(21*i/pack.models.size()))
 			if not Dae.new().read(pack,builder,config,file): return empty
+		config.finish()
 		if config.skip_count: pack.report.warn("Исключены детали других комплектаций · "+str(config.skip_count))
 	if pack.report.error or pack.job.cancelled(): return empty
 	pack.job.step("Сборка модели MODRIVE",74)

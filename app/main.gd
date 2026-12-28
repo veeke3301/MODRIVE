@@ -17,6 +17,7 @@ var driver
 var busy := false
 var import_queue:Array = []
 var import_total := 0
+var import_details:PackedStringArray=[]
 var previous_angle := 0.0
 
 func _ready() -> void:
@@ -146,12 +147,32 @@ func open_picker() -> void:
 func import_file(path:String) -> void:
 	await import_files(PackedStringArray([path]))
 
+func add_result(source:String, id:String) -> void:
+	var filename:=source.uri_decode().get_file().replace("\n"," ").replace("\r"," ")
+	if not filename or filename.begins_with("msf:"): filename=title(id) if id else "Файл"
+	var state:="Установлен" if id else "Ошибка"
+	var summary:="• "+state+" · "+filename.left(80)
+	var details:=store.last_report.describe()
+	if id and (id.begins_with("dae_car_") or id.begins_with("kn5_car_")):
+		details="Статическая модель · общая физика MODRIVE\n"+details
+	for line in (summary+"\n"+details).split("\n",false):
+		var pending:=line.left(1024)
+		while pending and import_details.size()<4095:
+			var width:=mini(52,pending.length())
+			if pending.length()>width:
+				var space:=pending.left(width).rfind(" ")
+				if space>24: width=space
+			import_details.append(pending.left(width))
+			pending=pending.substr(width).strip_edges()
+	if import_details.size()==4095: import_details.append("Журнал заполнен.")
+
 func import_files(paths:PackedStringArray) -> void:
 	if busy or paths.is_empty(): return
 	busy=true
 	ui.touches.clear()
 	ui.hitboxes.clear()
 	ui.queue_redraw()
+	import_details.clear()
 	import_total=paths.size()
 	import_queue=Array(paths)
 	var installed:=0
@@ -160,6 +181,7 @@ func import_files(paths:PackedStringArray) -> void:
 	while import_queue:
 		var path:String=import_queue.pop_front()
 		var id:=await store.install_async(path,ui.kind,get_tree())
+		add_result(path,id)
 		if id:
 			installed+=1
 			last=id
@@ -231,6 +253,7 @@ func back() -> void:
 		return
 	if picker.visible: return
 	match ui.screen:
+		"report": ui.show_screen(ui.previous_screen)
 		"drive": pause_game(true)
 		"pause": pause_game(false)
 		"home":

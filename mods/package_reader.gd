@@ -57,7 +57,7 @@ func open(file:String, kind:String, diagnostics, label:="", task=null, known_id:
 		if manifests.size()>1: return report.fail("Найдено несколько mod.json. Выберите один пакет.")
 	elif magic==0x46546c67:
 		names.append("model.glb")
-	elif magic==0x39366373 or label.get_extension().to_lower()=="dae" or file.ends_with(".dae") or known_id.begins_with("dae_"):
+	elif magic==0x39366373 or magic&255==60 or magic==0x3cbfbbef or label.get_extension().to_lower()=="dae" or file.ends_with(".dae") or known_id.begins_with("dae_"):
 		names.append("model.kn5" if magic==0x39366373 else "model.dae")
 	else:
 		return report.foreign([label])
@@ -96,11 +96,11 @@ func select_models(kind:String) -> bool:
 		for name in names:
 			if name.get_file().to_lower()!="lods.ini": continue
 			var section := ""
-			for line in bytes(name,262144).get_string_from_utf8().split("\n"):
-				var s:=line.strip_edges()
+			for line in bytes(name,262144).get_string_from_utf8().trim_prefix("\ufeff").split("\n"):
+				var s:=line.get_slice(";",0).strip_edges()
 				if s.begins_with("["): section=s.to_upper()
 				if section=="[LOD_0]" and s.get_slice("=",0).strip_edges().to_upper()=="FILE":
-					main=s.get_slice("=",1).get_slice(";",0).strip_edges().to_lower()
+					main=s.get_slice("=",1).strip_edges().replace("\\","/").get_file().to_lower()
 			break
 		var best := -1
 		var chosen := ""
@@ -114,6 +114,7 @@ func select_models(kind:String) -> bool:
 				best=score
 				chosen=file
 		models.append(chosen)
+		if main and chosen.get_file().to_lower()!=main: report.warn("Нет LOD_0 · "+main)
 		if groups.kn5.size()>1: report.warn("Основная модель · "+chosen.get_file())
 	elif groups.dae:
 		for file in groups.dae:
@@ -133,6 +134,20 @@ func select_models(kind:String) -> bool:
 		report.warn("По найденной модели выбран автомобиль.")
 	if beam and not groups.dae and groups.glb: report.warn("Использована вложенная GLB.")
 	return not report.error
+
+func driver_position():
+	if not native or not zip or models[0].get_extension().to_lower()!="kn5": return null
+	var config:String=lookup.get(models[0].get_base_dir().path_join("data/car.ini").to_lower(),"")
+	if not config or byte_size(config)>262144: return null
+	for line in bytes(config,262144).get_string_from_utf8().split("\n"):
+		if line.get_slice("=",0).strip_edges().to_upper()!="DRIVEREYES": continue
+		var xyz:=line.get_slice("=",1).get_slice(";",0).split(",")
+		if xyz.size()!=3: break
+		for i in 3:
+			xyz[i]=xyz[i].strip_edges()
+			if not xyz[i].is_valid_float() or absf(xyz[i].to_float())>12: return null
+		return Vector3(xyz[0].to_float(),xyz[1].to_float(),-xyz[2].to_float())
+	return null
 
 func byte_size(name:String) -> int:
 	if not zip: return FileAccess.get_size(path)

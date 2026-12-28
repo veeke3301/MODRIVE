@@ -99,7 +99,7 @@ func resolve(m:Dictionary) -> Dictionary:
 	m.maps.clear()
 	return m
 
-func node(parent:Transform3D, enabled:bool, depth:int) -> bool:
+func node(parent:Transform3D, enabled:bool, depth:int, group:="") -> bool:
 	nodes+=1
 	if depth>64 or nodes>16384 or bad or pack.job.cancelled(): return false
 	var kind:=u32(3)
@@ -110,13 +110,14 @@ func node(parent:Transform3D, enabled:bool, depth:int) -> bool:
 	var visible:=enabled and active
 	if bad or not kind: return false
 	if kind==1:
+		if label.to_lower().begins_with("wheel_") or "cockpit" in label.to_lower() or "interior" in label.to_lower(): group=label.left(40)
 		var p:=take(64)
 		if bad: return false
 		pose=parent*Transform3D(Basis(vector(p),vector(p+16),vector(p+32)),vector(p+48))
 		if not pose.is_finite(): return false
-	elif not mesh(parent,visible,kind,label): return false
+	elif not mesh(parent,visible,kind,group+"_"+label if group else label): return false
 	for i in children:
-		if not node(pose,visible,depth+1): return false
+		if not node(pose,visible,depth+1,group): return false
 	return true
 
 func mesh(pose:Transform3D, enabled:bool, kind:int, label:String) -> bool:

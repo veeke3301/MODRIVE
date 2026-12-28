@@ -100,6 +100,14 @@ func instantiate(pack, report, prepared:Dictionary={}) -> Node3D:
 		return null
 	var ready:Node3D=loaders[m.type].prepare(root,m,report)
 	if ready and m.type=="car" and pack.zip:
+		var eye=pack.driver_position()
+		if eye is Vector3:
+			var size:Vector3=ready.get_meta("extent")
+			var position:Vector3=eye+root.position
+			if absf(position.x)<=size.x*0.5 and absf(position.z)<=size.z*0.5 and position.y>=0.0 and position.y<=size.y:
+				ready.set_meta("driver_position",position)
+				ready.set_meta("integrated_cabin",true)
+			else: report.warn("Камера из car.ini снаружи кузова. Положение рассчитано по размерам.")
 		audio.attach(ready,pack)
 		if report.error:
 			ready.free()

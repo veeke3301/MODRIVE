@@ -8,6 +8,7 @@ var names:Array[String] = []
 var path := ""
 var job
 var report
+var expanded_total := 0
 
 static func safe_name(s:String) -> bool:
 	if s.is_empty() or s.length()>768 or s.contains("\\") or s.contains(":"): return false
@@ -126,6 +127,10 @@ func read(name:String, cap:int) -> PackedByteArray:
 	if entry.size>mini(cap,job.budget) or entry.bytes>job.budget*2 or (entry.size>16*1048576 and entry.size>entry.bytes*500):
 		report.fail("Слишком большой объём данных или степень сжатия · "+name)
 		return empty
+	if entry.size>job.budget*4-expanded_total:
+		report.fail("Суммарный объём извлекаемых ресурсов превышает бюджет · "+name)
+		return empty
+	expanded_total+=entry.size
 	var f := FileAccess.open(path,FileAccess.READ)
 	if not f:
 		report.fail("Архив недоступен.")

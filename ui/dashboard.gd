@@ -1,12 +1,13 @@
 extends "res://ui/instruments.gd"
 const Coupe = preload("res://game/coupe.gd")
 const KIND := {"car":"Автомобиль","map":"Карта","interior":"Салон","library":"Текстуры"}
-const TITLES := {"garage":"Гараж","maps":"Карты","mods":"Менеджер модов","settings":"Настройки","import":"Импортировать мод"}
+const TITLES := {"garage":"Гараж","maps":"Карты","mods":"Менеджер модов","settings":"Настройки","import":"Импортировать мод","report":"Журнал импорта"}
 const NAV := ["garage","maps","mods","settings"]
 const HOVER := Color(1,1,1,0.11)
 var app
 var screen := "home"
 var page := 0
+var previous_screen := "mods"
 var interior_tab := false
 var kind := "car"
 var hitboxes := {}
@@ -138,6 +139,11 @@ func activate(id:String) -> void:
 		"reset": app.driver.reset()
 		"camera": app.driver.change_camera()
 		"open": app.open_picker()
+		"details":
+			previous_screen=screen
+			toast_time=0
+			show_screen("report")
+		"close_report": show_screen(previous_screen)
 		"cars","cabins":
 			interior_tab = id=="cabins"
 			page=0
@@ -259,13 +265,23 @@ func panel() -> void:
 	var y := size.y*0.5-330
 	draw_rect(Rect2(0,0,size.x,size.y),Color(0.015,0.026,0.043,0.17))
 	box(Rect2(x-16,y-35,panel_width+32,731),Color(0.046,0.066,0.091,0.963),22,STROKE)
-	button("home",Rect2(x+9,y-7,62,60),"",false,"back")
+	button("close_report" if screen=="report" else "home",Rect2(x+9,y-7,62,60),"",false,"back")
 	label(x+92,y+35,TITLES[screen],32,WHITE,Bold,panel_width-95)
 	x+=12
 	var w := panel_width-24
 	y+=88
 	draw_line(Vector2(x,y-16),Vector2(x+w,y-16),STROKE,1.5)
 	match screen:
+		"report":
+			var total:=maxi(1,ceili(app.import_details.size()/14.0))
+			page=clampi(page,0,total-1)
+			for i in mini(14,app.import_details.size()-page*14):
+				var line:String=app.import_details[page*14+i]
+				var heading:=line.begins_with("•")
+				label(x+4,y+29+33*i,line,18,ORANGE if heading else WHITE,Bold if heading else Text,w-8)
+			label(x,y+534,"Страница %d из %d" % [page+1,total],18,MUTED)
+			if page>0: button("earlier",Rect2(x+w-146,y+494,64,61),"",false,"prev")
+			if page+1<total: button("later",Rect2(x+w-69,y+494,64,61),"",false,"next")
 		"settings":
 			label(x,y+31,"Качество графики",23)
 			for i in 3:
@@ -286,7 +302,8 @@ func panel() -> void:
 			for i in 3:
 				var k:String = ["car","map","interior"][i]
 				button("type:"+k,Rect2(x+(w+9)*i/3,y+230,(w-18)/3,64),KIND[k],kind==k,"",19)
-			label(x,y+359,"Размер зависит от памяти и свободного места.",19,WHITE,Text,w)
+			if app.import_details.size(): button("details",Rect2(x,y+315,w,60),"Журнал последнего импорта",false,"",19)
+			else: label(x,y+359,"Размер зависит от памяти и свободного места.",19,WHITE,Text,w)
 			label(x,y+404,"Статические модели · GLB, DAE и открытые KN5.",19,MUTED,Text,w)
 			button("open",Rect2(x,y+480,w,82),"Выбрать файл",true,"plus",23)
 		_:
@@ -327,6 +344,7 @@ func panel() -> void:
 					draw_circle(chip.get_center(),18,Color(Coupe.COLORS[i]),true,-1,true)
 					if i==app.settings.paint: draw_arc(chip.get_center(),22,0,TAU,48,WHITE,2.4,true)
 					hitboxes["paint:"+str(i)]=chip
+			if screen=="mods" and app.import_details.size(): button("details",Rect2(x,y+427,w-163,61),"Журнал последнего импорта",false,"",19)
 			if page>0: button("earlier",Rect2(x+w-142,y+427,64,61),"",false,"prev")
 			if (page+1)*limit<ids.size(): button("later",Rect2(x+w-66,y+427,64,61),"",false,"next")
 			button("import",Rect2(x,y+505,w,67),"Импортировать мод",false,"plus")

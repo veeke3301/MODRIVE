@@ -52,6 +52,9 @@ def mod(key, kind='car', files=None, **extra):
 
 car = glb(0.9, 1.25, 2.0)
 (OUT/'car.glb').write_bytes(car)
+(OUT/'stride.glb').write_bytes(glb(1,1,1, bufferViews=[dict(buffer=0,byteLength=4),dict(buffer=0,byteLength=72)]))
+(OUT/'bad_ref.glb').write_bytes(glb(1,1,1,nodes=[dict(mesh=9)]))
+(OUT/'wrong_scene.glb').write_bytes(glb(1,1,1,scenes=[dict(nodes=[10000])]))
 (OUT/'broken.glb').write_bytes(car[:45])
 (OUT/'url.glb').write_bytes(glb(1, 1, 1, images=[dict(uri='external.png')]))
 (OUT/'loop.glb').write_bytes(glb(1, 1, 1, nodes=[dict(mesh=0, children=[0])]))
@@ -144,18 +147,20 @@ wav = b'RIFF'+struct.pack('<I', 36+2048)+b'WAVEfmt '+struct.pack('<IHHIIHH',16,1
 wav += b'data'+struct.pack('<I',2048)+bytes(2048)
 package('beam.zip', {
     beam+'chassis.dae': dae(['body_a','body_b'], .9,.9),
-    beam+'interior.dae': dae(['interior'], .7,.35,.9),
+    beam+'interior.dae': dae(['interior'], .7,.35,0),
     beam+'info.json': '{"default_pc":"touring"}',
     beam+'sport.pc': '{"parts":{"body":"b"}}',
     beam+'touring.pc': '{"parts":{"body":"a"}}',
     beam+'parts.jbeam': '''{ // example
-    "a":{"slotType":"body","flexbodies":[["mesh","[group]"],["body_a",[]],]},
+    "inside":{"slotType":"main","flexbodies":[["interior",[],{"pos":{"z":0.9}}]]},
+    "a":{"slotType":"body","flexbodies":[["mesh","[group]"],["body_a",[],{"pos":{"z":0.0}}],]},
     "b":{"slotType":"body","flexbodies":[["mesh","[group]"],["body_b",[]]]}}''',
     beam+'main.materials.json': json.dumps({'body': {'mapTo':'paint','Stages':[
         {'baseColorMap':'/vehicles/example/paint.dds','metallicFactor':.2,'roughnessFactor':.28}]}}),
     beam+'paint.dds': dds(), beam+'sounds/engine.wav': wav})
 vehicle = 'export/content/cars/fixture/'
 package('corsa.zip', {vehicle+'data/lods.ini':'[LOD_0]\nFILE=high.kn5\n[LOD_1]\nFILE=low.kn5',
+    vehicle+'data/car.ini':'[GRAPHICS]\nDRIVEREYES=-0.34,1.1,0.18 ; test',
     vehicle+'high.kn5':kn5(),vehicle+'low.kn5':bytes(4096),vehicle+'collider.kn5':bytes(8192),
     vehicle+'data.acd':b'', vehicle+'sfx/vehicle.bank':b''})
 (OUT/'direct.kn5').write_bytes(kn5(5))
@@ -163,4 +168,18 @@ package('corsa.zip', {vehicle+'data/lods.ini':'[LOD_0]\nFILE=high.kn5\n[LOD_1]\n
 (OUT/'truncated.kn5').write_bytes(kn5()[:-1])
 (OUT/'invalid.dae').write_text(dae(['body'],.9,1).replace('<p>4','<p>9999'))
 (OUT/'unavailable.kn5').write_bytes(b'sc6969'+struct.pack('<II',6,1)+bytes(32))
+package('partial.zip', {beam+'body.dae':dae(['abc'],.9,1.25),beam+'basic.pc':'{"parts":{"exhaust":"missing_exhaust"}}',
+        beam+'main.materials.json':'{"a":{"mapTo":"paint","Stages":[{"baseColorMap":"no-paint.dds"}]}}'})
 package('two_cars.zip',{'vehicles/a/a.dae':b'','vehicles/b/b.dae':b''})
+
+# Reject excessive expansion and disagreeing local/central headers before extraction.
+package("bomb.zip", {"compressed.glb": bytes(17*1048576)})
+header = bytearray((OUT/"mixed.zip").read_bytes())
+header[31] ^= 1
+(OUT/"headers.zip").write_bytes(header)
+# A valid UTF-8 declaration, plain triangles and a transform in millimetres.
+tri = dae(["wheel_fl"], 900, 1250).replace('meter="1"','meter="0.001"')
+tri = tri.replace('polylist count="6"', 'triangles count="12"').replace('</polylist>', '</triangles>')
+tri = tri[:tri.index("<vcount>")] + "<p>" + " ".join(
+    f"{idx} {j%4}" for j,idx in enumerate(struct.unpack("<36H", car[-72:]))) + tri[tri.index("</p>"):]
+(OUT/"wheels.dae").write_text(tri)

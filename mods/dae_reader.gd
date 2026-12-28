@@ -149,8 +149,10 @@ func visit(n:Dictionary, pose:Transform3D) -> bool:
 		instances+=1
 		var id:=attr(item,"url").trim_prefix("#")
 		var label:=attr(n,"name",attr(n,"id",id))
-		if not config.accept(label): continue
 		if not geometry.has(id): return report.fail("Нет локальной геометрии DAE · "+id)
+		var mesh_name:=attr(geometry[id],"name",id)
+		if not config.declared.has(label.to_lower()) and config.declared.has(mesh_name.to_lower()): label=mesh_name
+		if not config.accept(label): continue
 		var bindings:={}
 		for m in each(child(child(item,"bind_material"),"technique_common"),"instance_material"):
 			bindings[attr(m,"symbol")]=attr(m,"target").trim_prefix("#")
@@ -160,6 +162,9 @@ func visit(n:Dictionary, pose:Transform3D) -> bool:
 	return true
 
 func mesh(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary) -> bool:
+	if config.transforms.has(label.to_lower()):
+		var offset:Transform3D=config.transforms[label.to_lower()]
+		pose=basis*offset*basis.affine_inverse()*pose
 	if not pose.is_finite() or absf(pose.basis.determinant())<1.0e-14:
 		return report.fail("Вырожденная матрица DAE · "+label)
 	var data:=child(geo,"mesh")

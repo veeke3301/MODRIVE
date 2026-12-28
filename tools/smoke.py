@@ -94,9 +94,9 @@ def section(name, x, y):
                    orange(f, (655,190,740,370)) > 0.01)
 
 
-def green_car(frame):
+def green_car(frame, bounds=(650,215,705,395)):
     # The disposable DAE has a solid green DDS paint. No demo car uses this color.
-    pixels = samples(frame, (650,215,705,395))
+    pixels = samples(frame, bounds)
     return sum(g > 48 and g > r*1.35 and g > b*1.18 for r,g,b in pixels)/len(pixels) > .045
 
 
@@ -108,22 +108,22 @@ def pick_zip():
     for attempt in range(10):
         time.sleep(2)
         (OUT/f'picker-{attempt}.png').write_bytes(adb('exec-out', 'screencap', '-p', binary=True))
-        focus = adb('shell', 'dumpsys', 'window', 'windows')
+        focus = adb('shell','dumpsys','activity','activities')
         line = next((s for s in focus.splitlines() if 'mCurrentFocus=' in s), '')
-        if selected and APP in line:
+        if selected and APP in line and any(APP in s and ('topResumedActivity=' in s or 'mResumedActivity' in s) for s in focus.splitlines()):
             return
         try:
             adb('shell','uiautomator','dump','/sdcard/picker.xml')
             xml = adb('exec-out','cat','/sdcard/picker.xml')
             (OUT/f'picker-{attempt}.xml').write_text(xml)
-            nodes = [n.attrib for n in ET.fromstring(xml).iter('node')
+            root = ET.fromstring(xml)
+            if selected and any(n.get('package')==APP for n in root.findall('node')):
+                return
+            nodes = [n.attrib for n in root.iter('node')
                      if 'documentsui' in n.get('package','').lower() and n.get('enabled')=='true']
         except (ET.ParseError, subprocess.CalledProcessError):
             continue
         if not nodes:
-            if selected and any(APP in s and 'mResumedActivity' in s for s in
-                                adb('shell','dumpsys','activity','activities').splitlines()):
-                return
             continue
         def find(pred):
             return next((n for n in nodes if pred(n)), None)
@@ -173,10 +173,12 @@ if '--restored' in sys.argv:
     menu = capture('restored',lambda f: green_car(f) and orange(f,(65,195,330,75))>.50,80)
     width,height = menu.size
     tap(220,225)
-    capture('restored_track',lambda f:orange(f,(1250,610,108,124))>.38 and green_car(f),60)
+    def driving_fixture(f):
+        return orange(f,(1250,610,108,124))>.38 and green_car(f,(510,278,420,315))
+    initial = capture('restored_track',driving_fixture,60)
     x,y = round(1310*width/1440),round(680*height/810)
     adb('shell','input','swipe',x,y,x,y,3000)
-    capture('restored_drive',lambda f:orange(f,(1250,610,108,124))>.38 and green_car(f))
+    capture('restored_drive',lambda f:driving_fixture(f) and difference(f,initial,(605,657,126,69))>.025)
     print('PASS imported car after restart and driving. Process',pid)
     sys.exit(0)
 menu = capture('menu', home_visible, 80)

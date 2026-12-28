@@ -21,7 +21,7 @@ func run() -> void:
 	await test_import_pipeline(dir)
 	await test_native(dir)
 	var store := Store.new(dir.path_join("mods"))
-	for file in ["broken.glb","url.glb","loop.glb","bad_id.zip","oversize.zip","bad_dep.zip","bad_manifest.zip","missing_model.zip","traversal.zip","invalid.zip","duplicate.zip","foreign.zip"]:
+	for file in ["stride.glb","bad_ref.glb","wrong_scene.glb","broken.glb","url.glb","loop.glb","bad_id.zip","oversize.zip","bad_dep.zip","bad_manifest.zip","missing_model.zip","traversal.zip","invalid.zip","duplicate.zip","foreign.zip"]:
 		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,file+" should fail")
 	expect("JBeam" in store.last_report.error and "KN5" in store.last_report.error,"diagnose foreign formats")
 	expect(store.catalog.is_empty(),"no partial installs")
@@ -140,6 +140,12 @@ func test_restore(app, dir:String) -> void:
 	app.choose("seat","interior")
 	await app.import_file(dir.path_join("broken.glb"))
 	expect(not app.busy and app.store.last_report.error and app.store.catalog.size()==3,"failure leaves garage intact")
+	for i in 2: await process_frame
+	tap_button(app.ui,"details")
+	for i in 2: await process_frame
+	expect(app.ui.screen=="report" and "broken.glb" in app.import_details[0] and app.import_details.size()>1,"view diagnostics after import")
+	app.back()
+	expect(app.ui.screen=="mods","return from import report")
 	app.free()
 	var restored = load("res://app/Main.tscn").instantiate()
 	root.add_child(restored)
@@ -173,7 +179,7 @@ func test_import_pipeline(dir:String) -> void:
 	var store:=Store.new(dir.path_join("inbox"))
 	var job:=Store.Job.new()
 	expect(not job.fits_disk(job.RESERVE+10,11) and job.fits_disk(job.RESERVE+10,10),"disk reserve")
-	for file in ["link.zip","ambiguous.zip"]:
+	for file in ["link.zip","ambiguous.zip","headers.zip","bomb.zip"]:
 		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,"reject "+file)
 	var diagnostics:=Store.Report.new()
 	var zip:=Store.Pack.Archive.new()
@@ -199,6 +205,12 @@ func test_native(dir:String) -> void:
 	for file in ["truncated.kn5","invalid.dae","unavailable.kn5","two_cars.zip"]:
 		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,"reject "+file)
 	expect(store.catalog.is_empty(),"no partial conversions")
+	var wid:=store.install(dir.path_join("wheels.dae"),"car")
+	var wheel:=store.load_mod(wid) if wid else null
+	expect(wheel and wheel.get_meta("wheel_centers",{}).has("fl") and is_equal_approx(wheel.get_meta("extent").x,1.8),"DAE triangles, units and wheel center")
+	if wheel: wheel.free()
+	var partial:=store.install(dir.path_join("partial.zip"),"car")
+	expect(partial and "no-paint.dds" in store.last_report.describe() and "missing_exhaust" in store.last_report.describe(),"warn on optional missing texture and part")
 	for file in ["beam.zip","corsa.zip","direct.kn5","direct.dae"]:
 		var id:=await store.install_async(dir.path_join(file),"car",self)
 		var info:=store.last_report.describe()
@@ -214,6 +226,8 @@ func test_native(dir:String) -> void:
 		if not car: continue
 		var pieces:=car.get_child(0)
 		var mat=pieces.get_child(0).get_active_material(0)
+		if file=="corsa.zip":
+			expect(car.get_meta("driver_position",Vector3.ZERO).is_equal_approx(Vector3(-.34,1.1,-.18)),"open INI driver eyes")
 		if file=="beam.zip":
 			expect(pieces.get_child_count()==2 and pieces.has_node("body_a") and not pieces.has_node("body_b"),"JBeam slot and PC choice")
 			expect(is_equal_approx(mat.metallic,0.2) and mat.albedo_texture!=null,"DDS baseColorMap and JSON")
