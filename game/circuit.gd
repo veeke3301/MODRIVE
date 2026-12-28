@@ -8,7 +8,7 @@ var accent := G.finish(Color("ec531e"),0,0.56)
 var rubber := G.finish(Color("242830"),0,0.7)
 var steel := G.finish(Color("58636b"),0.53,0.32)
 var grass := G.finish(Color("778057"),0,0.92)
-var tarmac := G.finish(Color("41454c"),0.03,0.82)
+var tarmac := ShaderMaterial.new()
 var gravel := G.finish(Color("b2a68a"),0,0.95)
 var barriers := PackedVector3Array()
 
@@ -23,6 +23,7 @@ func strip(i:int, left:float,right:float,y:float,mat:Material) -> void:
 	g.quad(mat,point(a,left,y),point(b,left,y),point(b,right,y),point(a,right,y),Vector3.UP)
 
 func build() -> void:
+	tarmac.shader = preload("res://art/road.gdshader")
 	set_meta("spawn",Transform3D(Basis.IDENTITY, Vector3(61,0.12,12)))
 	g.box(grass,Vector3(0,-0.17,0),Vector3(530,0.27,530))
 	var body := StaticBody3D.new()

@@ -91,8 +91,8 @@ func update_camera(delta:float, snap:=false) -> void:
 	var eye := global_position
 	var focus := eye
 	if camera_mode==0:
-		eye += follow.z*maxf(6.7,1.49*extent.z)+Vector3.UP*(1.54+extent.y)
-		focus += Vector3.UP*(extent.y*0.65)-follow.z*3.1
+		eye += follow.z*maxf(7.1,1.60*extent.z)+Vector3.UP*(1.54+extent.y)
+		focus += Vector3.UP*(extent.y*0.39)-follow.z*3.1
 	elif cockpit:
 		eye += basis*Vector3(-extent.x*0.19,extent.y*0.82,0.08)
 		focus = eye-basis.z*8.0-Vector3.UP*0.4

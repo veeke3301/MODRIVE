@@ -14,6 +14,7 @@ var directory: String
 var catalog := {}
 var disabled := []
 var issues := []
+var labels := ConfigFile.new()
 var last_report := Report.new()
 
 func _init(folder := "user://mods") -> void:
@@ -24,12 +25,13 @@ func _init(folder := "user://mods") -> void:
 func scan() -> void:
 	catalog.clear()
 	issues.clear()
+	labels.load(directory.path_join("labels.cfg"))
 	for filename in DirAccess.get_files_at(directory):
 		if not filename.ends_with(".mod"): continue
 		var report := Report.new()
 		var pack := Pack.new()
 		var tokens := filename.trim_suffix(".mod").split(".")
-		if tokens.size()!=2 or not pack.open(directory.path_join(filename),tokens[1],report,tokens[0]) or pack.manifest.id!=tokens[0] or pack.manifest.type!=tokens[1]:
+		if tokens.size()!=2 or not pack.open(directory.path_join(filename),tokens[1],report,labels.get_value("names",tokens[0],tokens[0])) or pack.manifest.id!=tokens[0] or pack.manifest.type!=tokens[1]:
 			issues.append(filename+" · "+report.describe())
 			continue
 		catalog[pack.manifest.id] = pack.manifest
@@ -115,6 +117,10 @@ func stage(source:String, kind:String, pending:String) -> String:
 		last_report.fail("Не удалось сохранить мод.")
 		return ""
 	catalog[m.id] = m
+	if not m.get("model","").is_empty() and m.id.begins_with("glb_"):
+		labels.set_value("names",m.id,m.name)
+		if labels.save(directory.path_join("labels.cfg"))!=OK:
+			last_report.warn("Не удалось сохранить название файла.")
 	var problem := status(m.id)
 	if problem: last_report.warn(problem)
 	return m.id

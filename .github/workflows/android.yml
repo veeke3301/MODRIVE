@@ -48,8 +48,28 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  release:
+  device:
     needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: modrive-arm64
+      - name: Install and launch the signed APK on Android 11
+        run: bash tools/device_test.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-test
+          path: evidence/
+          retention-days: 7
+
+  release:
+    needs: [verify, device]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5

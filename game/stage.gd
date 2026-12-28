@@ -4,6 +4,7 @@ var env := Environment.new()
 var sun := DirectionalLight3D.new()
 var camera := Camera3D.new()
 var studio: bool
+var air: MeshInstance3D
 
 func setup(is_studio: bool, quality: int) -> void:
 	studio = is_studio
@@ -43,9 +44,21 @@ func setup(is_studio: bool, quality: int) -> void:
 	sun.directional_shadow_max_distance = 15 if studio else 97
 	sun.shadow_bias = 0.036
 	add_child(camera)
-	camera.near = 0.06
+	camera.near = 0.12
 	camera.far = 550
 	camera.current = true
+	if not studio:
+		air = MeshInstance3D.new()
+		var rect := QuadMesh.new()
+		rect.size = Vector2(2,2)
+		var haze := ShaderMaterial.new()
+		haze.shader = preload("res://art/air.gdshader")
+		haze.render_priority = 80
+		air.mesh = rect
+		air.material_override = haze
+		air.extra_cull_margin = 16000
+		air.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		camera.add_child(air)
 	apply_quality(quality)
 
 func apply_quality(quality: int) -> void:
@@ -53,18 +66,19 @@ func apply_quality(quality: int) -> void:
 	viewport.scaling_3d_scale = [0.7,0.88,1.0][quality]
 	viewport.msaa_3d = Viewport.MSAA_2X if quality == 2 else Viewport.MSAA_DISABLED
 	viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_FXAA if quality != 2 else Viewport.SCREEN_SPACE_AA_DISABLED
-	env.fog_enabled = quality > 0
+	env.fog_enabled = quality == 1 or (studio and quality == 2)
+	if air: air.visible = quality==2 and RenderingServer.get_current_rendering_method()!="forward_plus"
 	env.glow_enabled = quality > 0
 	env.volumetric_fog_enabled = quality == 2 and RenderingServer.get_current_rendering_method() == "forward_plus"
 	env.volumetric_fog_density = 0.012 if studio else 0.005
 	sun.shadow_enabled = quality > 0
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if studio else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 
-func frame_car(aspect:float) -> void:
-	var dist := maxf(7.5, 12.35/aspect)
+func frame_car(aspect:float, panel:=false) -> void:
+	var dist := maxf(7.5, 12.35/aspect) * (1.23 if panel else 1.0)
 	camera.position = Vector3(-0.733*dist,1.74,-0.68*dist)
 	camera.look_at(Vector3(0,0.71,0))
-	camera.h_offset = -dist*0.084*aspect
+	camera.h_offset = -dist*(0.113 if panel else 0.084)*aspect
 	camera.fov = 31.0
 
 func showroom() -> void:
