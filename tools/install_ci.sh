@@ -3,6 +3,7 @@
 set -euo pipefail
 : "${ANDROID_HOME:?}" "${JAVA_HOME:?}" "${RUNNER_TEMP:?}" "${GITHUB_PATH:?}"
 cd "$RUNNER_TEMP"
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
 sdkmanager --install 'platforms;android-36' 'build-tools;36.1.0' 'platform-tools'
 base=https://github.com/godotengine/godot/releases/download/4.8-stable
 curl --fail --location --retry 3 "$base/Godot_v4.8-stable_linux.x86_64.zip" -o editor.zip

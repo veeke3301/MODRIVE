@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Launch an Android 11 x86_64 Google APIs image with libndk_translation (arm64-v8a).
 set -euo pipefail
-export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 mkdir -p evidence
 if [[ ! -w /dev/kvm ]]; then
-  sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+  sudo chgrp "$(id -gn)" /dev/kvm
+  sudo chmod g+rw /dev/kvm
 fi
 image='system-images;android-30;google_apis;x86_64'
 sdkmanager --install 'emulator' "$image"

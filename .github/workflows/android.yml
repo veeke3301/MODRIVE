@@ -2,7 +2,7 @@ name: Android ARM64
 on:
   push:
     branches: [main]
-    paths: [VERSION]
+    paths: [VERSION, "tools/**", ".github/workflows/android.yml"]
   workflow_dispatch:
 
 permissions:
@@ -89,8 +89,8 @@ jobs:
           (cd build && sha256sum --check SHA256SUMS)
           tag="v$VERSION"
           if gh release view "$tag" > /dev/null 2>&1 || gh api "repos/$GH_REPO/git/ref/tags/$tag" > /dev/null 2>&1; then
-            echo "Version $tag is already reserved. Increase VERSION."
-            exit 1
+            echo "Version $tag is already published or reserved. Skipping publication."
+            exit 0
           fi
           cat docs/release.md build/signature.txt > notes.md
           gh release create "$tag" build/MODRIVE-*.apk build/SHA256SUMS \
