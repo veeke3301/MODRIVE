@@ -1,0 +1,16 @@
+.godot/
+build/
+.export/
+.gradle/
+android/build/
+export_credentials.cfg
+*.apk
+*.aab
+*.jks
+*.keystore
+*.p12
+*.log
+__pycache__/
+.DS_Store
+.vscode/
+.idea/
