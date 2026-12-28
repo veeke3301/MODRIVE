@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Launch an Android 11 x86_64 Google APIs image with libndk_translation (arm64-v8a).
+# Launch an Android 15 x86_64 Google APIs image with libndk_translation (arm64-v8a).
 set -euo pipefail
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 mkdir -p evidence
@@ -7,7 +7,9 @@ if [[ ! -w /dev/kvm ]]; then
   sudo chgrp "$(id -gn)" /dev/kvm
   sudo chmod g+rw /dev/kvm
 fi
-image='system-images;android-30;google_apis;x86_64'
+image='system-images;android-35;google_apis;x86_64'
+python3 -m venv "$RUNNER_TEMP/screen-tests"
+"$RUNNER_TEMP/screen-tests/bin/python" -m pip install --only-binary=:all: 'Pillow>=11.3,<13'
 sdkmanager --install 'emulator' "$image"
 # SDK tools and the emulator may use different default directories on Linux.
 export ANDROID_USER_HOME="$RUNNER_TEMP/modrive-android"
@@ -17,7 +19,7 @@ mkdir -p "$ANDROID_AVD_HOME/smoke.avd"
 cat > "$ANDROID_AVD_HOME/smoke.ini" <<AVD
 avd.ini.encoding=UTF-8
 path=$ANDROID_AVD_HOME/smoke.avd
-target=android-30
+target=android-35
 AVD
 cat > "$ANDROID_AVD_HOME/smoke.avd/config.ini" <<AVD
 AvdId=smoke
@@ -33,7 +35,7 @@ hw.gpu.enabled=yes
 hw.gpu.mode=swangle
 hw.keyboard=yes
 hw.audioInput=no
-image.sysdir.1=system-images/android-30/google_apis/x86_64/
+image.sysdir.1=system-images/android-35/google_apis/x86_64/
 tag.id=google_apis
 tag.display=Google APIs
 disk.dataPartition.size=6G
@@ -62,6 +64,8 @@ for i in {1..100}; do
 done
 timeout 10 adb shell getprop sys.boot_completed | grep -q 1
 adb shell input keyevent 82
+adb shell wm dismiss-keyguard
+adb shell settings put system screen_off_timeout 900000
 adb shell getprop ro.product.cpu.abilist | grep -F arm64-v8a
 adb shell getprop ro.dalvik.vm.native.bridge
 (cd build && sha256sum --check SHA256SUMS)
@@ -69,14 +73,7 @@ adb install --no-streaming build/MODRIVE-*.apk
 adb shell pm path org.modrive.sandbox
 adb logcat -c
 adb shell am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -p org.modrive.sandbox
-sleep 20
-adb exec-out screencap -p > evidence/menu.png
-adb shell pidof org.modrive.sandbox
-adb shell dumpsys activity activities | grep -E 'mResumedActivity.*org.modrive.sandbox'
-# Enter starts the built-in drive without the need for any imported user content.
-adb shell input keyevent KEYCODE_ENTER
-sleep 12
-adb shell pidof org.modrive.sandbox
-adb exec-out screencap -p > evidence/track.png
+timeout 330 "$RUNNER_TEMP/screen-tests/bin/python" -u tools/smoke.py
+adb shell dumpsys activity activities | grep -E '(mResumedActivity|topResumedActivity).*org.modrive.sandbox'
 adb logcat -d -s godot:V Godot:V AndroidRuntime:E > evidence/runtime.log
 if grep -E 'SCRIPT ERROR:|FATAL EXCEPTION|Failed to load script|SHADER ERROR:|Program linking failed|shader failed to compile' evidence/runtime.log; then exit 1; fi
