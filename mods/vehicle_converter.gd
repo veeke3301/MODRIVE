@@ -1,0 +1,60 @@
+extends RefCounted
+const Builder = preload("res://mods/vehicle_builder.gd")
+const Kn5 = preload("res://mods/kn5_reader.gd")
+const Dae = preload("res://mods/dae_reader.gd")
+const Beam = preload("res://mods/beam_config.gd")
+const REVISION := "v1"
+
+func cache_path(directory:String, pack) -> String:
+	# Native models use only data inside their immutable source. The generated
+	# identifier includes its SHA-256 prefix, covering textures and configuration.
+	return directory.path_join(pack.manifest.id+"."+REVISION+".glb")
+
+func convert(pack) -> PackedByteArray:
+	var builder:=Builder.new(pack)
+	var empty:=PackedByteArray()
+	if pack.models[0].get_extension().to_lower()=="kn5":
+		if not Kn5.new().read(pack,builder): return empty
+	else:
+		var config:=Beam.new()
+		if not config.read(pack,builder): return empty
+		for i in pack.models.size():
+			var file:String=pack.models[i]
+			if pack.job.cancelled(): return empty
+			pack.job.step("DAE · %d из %d" % [i+1,pack.models.size()],52+int(21*i/pack.models.size()))
+			if not Dae.new().read(pack,builder,config,file): return empty
+		if config.skip_count: pack.report.warn("Исключены детали других комплектаций · "+str(config.skip_count))
+	if pack.report.error or pack.job.cancelled(): return empty
+	pack.job.step("Сборка модели MODRIVE",74)
+	return builder.build()
+
+func stage(path:String,bytes:PackedByteArray,pack) -> bool:
+	var folder:=DirAccess.open(path.get_base_dir())
+	if not folder or not pack.job.fits_disk(folder.get_space_left(),bytes.size()):
+		return pack.report.fail("Недостаточно места для кэша автомобиля.")
+	var out:=FileAccess.open(path,FileAccess.WRITE)
+	if not out or not out.store_buffer(bytes): return pack.report.fail("Не удалось записать кэш автомобиля.")
+	out.flush()
+	var ok:=out.get_error()==OK and out.get_length()==bytes.size()
+	out.close()
+	return ok or pack.report.fail("Неполная запись кэша автомобиля.")
+
+func load_scene(pack, directory:String, decoder, textures) -> Node3D:
+	var file:=cache_path(directory,pack)
+	if FileAccess.file_exists(file) and FileAccess.get_size(file)<=pack.job.budget:
+		var check:=preload("res://mods/mod_diagnostics.gd").new()
+		var scene:Node3D=decoder.convert(FileAccess.get_file_as_bytes(file),check,textures)
+		if scene: return scene
+		pack.report.warn("Повреждён кэш. Модель восстановлена из исходного файла.")
+		textures.pixels=0
+	var bytes:=self.convert(pack)
+	if bytes.is_empty(): return null
+	var root:Node3D=decoder.convert(bytes,pack.report,textures)
+	if root:
+		var tmp:=file+".tmp"
+		if not stage(tmp,bytes,pack) or DirAccess.rename_absolute(tmp,file)!=OK:
+			if FileAccess.file_exists(tmp): DirAccess.remove_absolute(tmp)
+			root.free()
+			pack.report.fail("Не удалось обновить кэш.")
+			return null
+	return root

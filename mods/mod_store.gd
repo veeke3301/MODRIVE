@@ -4,6 +4,8 @@ const Report = preload("res://mods/mod_diagnostics.gd")
 const Pack = preload("res://mods/package_reader.gd")
 const Textures = preload("res://mods/texture_converter.gd")
 const Materials = preload("res://mods/material_converter.gd")
+var vehicle := preload("res://mods/vehicle_converter.gd").new()
+var audio := preload("res://mods/engine_sample.gd").new()
 var assets := preload("res://mods/asset_converter.gd").new()
 var dependencies := preload("res://mods/dependency_manager.gd").new()
 var loaders := {
@@ -83,6 +85,8 @@ func instantiate(pack, report, prepared:Dictionary={}) -> Node3D:
 	if prepared.has("state"):
 		root=assets.decoders.glb.scene(prepared.state,report)
 		prepared.erase("state")
+	elif pack.native:
+		root=vehicle.load_scene(pack,directory,assets.decoders.glb,textures)
 	else:
 		root=assets.convert(m.model,pack.bytes(m.model),report,textures)
 	if not root: return null
@@ -94,7 +98,13 @@ func instantiate(pack, report, prepared:Dictionary={}) -> Node3D:
 	if report.error:
 		root.free()
 		return null
-	return loaders[m.type].prepare(root,m,report)
+	var ready:Node3D=loaders[m.type].prepare(root,m,report)
+	if ready and m.type=="car" and pack.zip:
+		audio.attach(ready,pack)
+		if report.error:
+			ready.free()
+			return null
+	return ready
 
 func install(source:String, kind:String) -> String:
 	if job: return ""
@@ -128,9 +138,11 @@ func prepare(source:String, kind:String, task) -> Dictionary:
 		return result
 	if task.cancelled(): return result
 	task.step("Распаковка и чтение модели",50)
-	if m.type!="library" and m.model.get_extension().to_lower()=="glb":
-		var bytes:=pack.bytes(m.model)
-		if report.error or task.cancelled(): return result
+	if pack.native or (m.type!="library" and m.model.get_extension().to_lower()=="glb"):
+		var bytes:=vehicle.convert(pack) if pack.native else pack.bytes(m.model)
+		if pack.native and not bytes.is_empty() and not task.cancelled():
+			if not vehicle.stage(directory.path_join(".converting"),bytes,pack): return result
+		if bytes.is_empty() or report.error or task.cancelled(): return result
 		task.step("Геометрия и материалы",78)
 		var textures:=Textures.new()
 		result["textures"]=textures
@@ -164,7 +176,11 @@ func commit_package(plan:Dictionary) -> String:
 	if not sample: return ""
 	sample.free()
 	if last_report.error: return ""
+	if pack.native and DirAccess.rename_absolute(directory.path_join(".converting"),vehicle.cache_path(directory,pack))!=OK:
+		last_report.fail("Не удалось сохранить кэш автомобиля.")
+		return ""
 	if DirAccess.rename_absolute(pack.path,path_of(m)) != OK:
+		if pack.native: DirAccess.remove_absolute(vehicle.cache_path(directory,pack))
 		last_report.fail("Не удалось сохранить мод.")
 		return ""
 	catalog[m.id] = m

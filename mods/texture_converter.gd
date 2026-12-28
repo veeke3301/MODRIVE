@@ -1,6 +1,11 @@
 extends RefCounted
 const LIMIT := 4096
-const TOTAL_PIXELS := 24 * 1024 * 1024
+const Job = preload("res://mods/import_job.gd")
+var limit_pixels := pixel_budget()
+
+static func pixel_budget() -> int:
+	return clampi(Job.memory_budget()/8,2*1048576,96*1048576)
+
 var pixels := 0
 
 func reserve(data: PackedByteArray, report) -> bool:
@@ -8,7 +13,7 @@ func reserve(data: PackedByteArray, report) -> bool:
 	if dims.x < 1 or dims.y < 1 or dims.x > LIMIT or dims.y > LIMIT:
 		return report.fail("Нужна текстура PNG/JPEG до 4096 × 4096.")
 	pixels += dims.x * dims.y
-	return pixels <= TOTAL_PIXELS or report.fail("Суммарный размер текстур превышает 24 Мп.")
+	return pixels <= limit_pixels or report.fail("Не хватает памяти для текстур модели.")
 
 static func be16(data: PackedByteArray, k: int) -> int:
 	return data[k]*256 + data[k+1]

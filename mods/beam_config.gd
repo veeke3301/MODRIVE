@@ -1,0 +1,143 @@
+extends RefCounted
+## Only declarative data. Never load a BeamNG script or resolve a filesystem URI.
+var pack
+var report
+var builder
+var selected:={}
+var declared:={}
+var keep:={}
+var parts:={}
+var paints:={}
+var by_file:={}
+var patterns:RegEx
+var skip_count:=0
+var remaining:=0
+
+func parse(file:String) -> Dictionary:
+	var length:int=pack.byte_size(file)
+	if length>8388608 or length>remaining:
+		report.warn("Пропущено большое описание · "+file)
+		return {}
+	remaining-=length
+	var text:String=pack.bytes(file).get_string_from_utf8().trim_prefix("\ufeff")
+	var json:=JSON.new()
+	if json.parse(text)!=OK:
+		# Remove comments outside strings. Some JBeam tables omit commas between rows.
+		var clean:=""
+		var offset:=0
+		for hit in patterns.search_all(text):
+			if hit.get_string().begins_with('"'): continue
+			clean+=text.substr(offset,hit.get_start()-offset)
+			offset=hit.get_end()
+		clean+=text.substr(offset)
+		var adjacent:=RegEx.new()
+		adjacent.compile("\\]\\s*\\[")
+		clean=adjacent.sub(clean,"],[",true)
+		if json.parse(clean)!=OK:
+			report.warn("Не удалось разобрать "+file+" · строка "+str(json.get_error_line()))
+			return {}
+	return json.data if json.data is Dictionary else {}
+
+func read(source, output) -> bool:
+	pack=source
+	report=source.report
+	builder=output
+	remaining=mini(pack.job.budget/3,33554432)
+	patterns=RegEx.new()
+	patterns.compile('"[^"\\\\]*(?:\\\\.[^"\\\\]*)*"|//[^\\r\\n]*|/\\*(?s:.*?)\\*/')
+	var configs:=[]
+	var tables:=[]
+	var surfaces:=[]
+	var preferred:=""
+	for path in pack.names:
+		var low:String=path.to_lower()
+		var base:=low.get_file()
+		if low.get_extension() in ["dds","png","jpg","jpeg"]:
+			by_file[base]=path if not by_file.has(base) else ""
+		if low.ends_with(".pc"): configs.append(path)
+		if low.ends_with(".jbeam"): tables.append(path)
+		if base.ends_with("materials.json"): surfaces.append(path)
+		if base=="info.json" and not preferred:
+			var info:=parse(path)
+			var pc=info.get("default_pc",info.get("defaultConfig",""))
+			if pc is String and pc: preferred=pc.get_file().trim_suffix(".pc").to_lower()
+	if configs:
+		configs.sort()
+		var main:String=configs[0]
+		for path in configs:
+			if path.get_file().get_basename().to_lower()==preferred: main=path
+		var conf:=parse(main)
+		var chosen=conf.get("parts",conf)
+		if chosen is Dictionary:
+			parts=chosen
+			for slot in chosen:
+				if chosen[slot] is String and chosen[slot]: selected[chosen[slot]]=true
+		if configs.size()>1: report.warn("Комплектация · "+main.get_file())
+	for path in surfaces:
+		if pack.job.cancelled(): return false
+		var records:=parse(path)
+		for key in records:
+			var rec=records[key]
+			if not rec is Dictionary: continue
+			var name=rec.get("mapTo",key)
+			var layers=rec.get("Stages",rec.get("stages",[]))
+			if name is String and layers is Array and layers and layers[0] is Dictionary:
+				paints[name.to_lower()]=[layers[0],path.get_base_dir(),rec.get("translucent",false)==true]
+	for path in tables:
+		if pack.job.cancelled(): return false
+		var records:=parse(path)
+		for key in records:
+			var part=records[key]
+			if not part is Dictionary or not part.get("flexbodies") is Array: continue
+			var slot=part.get("slotType","")
+			var include:bool=selected.has(key) or not parts.has(slot) or slot=="main"
+			for row in part.flexbodies:
+				if not row is Array or not row or not row[0] is String or row[0]=="mesh": continue
+				var name:String=row[0].to_lower()
+				declared[name]=true
+				if include: keep[name]=true
+	if tables and not declared: report.warn("Нет читаемых flexbodies. Использованы видимые сетки DAE.")
+	return not report.error
+
+func accept(label:String) -> bool:
+	var name:=label.to_lower()
+	if name.begins_with("colmesh") or name.begins_with("collision_"): return false
+	if declared.has(name) and not keep.has(name):
+		skip_count+=1
+		return false
+	return true
+
+func texture(ref:String, base:String) -> int:
+	var rel:=ref.uri_decode().to_lower().replace("\\","/").trim_prefix("/")
+	if not rel or ":" in rel or ".." in rel.split("/"): return -1
+	var file:String=pack.lookup.get(rel,pack.lookup.get(base.to_lower().path_join(rel),by_file.get(rel.get_file(),"")))
+	if not file and rel.ends_with(".png"):
+		var dds:=rel.get_basename()+".dds"
+		file=pack.lookup.get(dds,by_file.get(dds.get_file(),""))
+	if not file:
+		report.warn("Нет текстуры в архиве · "+ref.left(110))
+		return -1
+	if builder.textures.has(file): return builder.textures[file]
+	return builder.image(file,pack.bytes(file))
+
+func material(label:String, source:Dictionary, base:String) -> Dictionary:
+	var out:={"name":label}
+	var desc:=source
+	if paints.has(label.to_lower()):
+		var tuple:Array=paints[label.to_lower()]
+		desc=tuple[0]
+		base=tuple[1]
+		out["alpha"]=tuple[2]
+	var color=desc.get("baseColor",desc.get("diffuseColor",[]))
+	if color is Array and color.size() in [3,4]:
+		var rgba:=[1.0,1.0,1.0,1.0]
+		for i in color.size():
+			if color[i] is float or color[i] is int: rgba[i]=clampf(color[i],0,1)
+		out["color"]=rgba
+	for pair in [["metallicFactor","metal"],["roughnessFactor","rough"]]:
+		var value=desc.get(pair[0])
+		if value is int or value is float: out[pair[1]]=clampf(value,0,1)
+	for pair in [["baseColorMap","diffuse"],["diffuseMap","diffuse"],["normalMap","normal"]]:
+		var path=desc.get(pair[0])
+		if path is String and path and not out.has(pair[1]): out[pair[1]]=texture(path,base)
+	return out

@@ -19,6 +19,7 @@ func _init() -> void:
 func run() -> void:
 	var dir := OS.get_cmdline_user_args()[0]
 	await test_import_pipeline(dir)
+	await test_native(dir)
 	var store := Store.new(dir.path_join("mods"))
 	for file in ["broken.glb","url.glb","loop.glb","bad_id.zip","oversize.zip","bad_dep.zip","bad_manifest.zip","missing_model.zip","traversal.zip","invalid.zip","duplicate.zip","foreign.zip"]:
 		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,file+" should fail")
@@ -192,3 +193,53 @@ func test_import_pipeline(dir:String) -> void:
 	expect(not await store.install_async(dir.path_join("mixed.zip"),"car",self),"cancel before commit")
 	expect(store.last_report.error.contains("отмен") and store.catalog.size()==2 and not FileAccess.file_exists(store.directory.path_join(".installing")),"cancel cleanup")
 	expect(await store.install_async(dir.path_join("mixed.zip"),"car",self)!="","retry after cancellation")
+
+func test_native(dir:String) -> void:
+	var store:=Store.new(dir.path_join("native"))
+	for file in ["truncated.kn5","invalid.dae","unavailable.kn5","two_cars.zip"]:
+		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,"reject "+file)
+	expect(store.catalog.is_empty(),"no partial conversions")
+	for file in ["beam.zip","corsa.zip","direct.kn5","direct.dae"]:
+		var id:=await store.install_async(dir.path_join(file),"car",self)
+		var info:=store.last_report.describe()
+		print("Source ",file," ",id," ",info)
+		expect(not id.is_empty(),"install "+file+" "+info)
+		if not id: continue
+		var cache:=store.directory.path_join(id+".v1.glb")
+		expect(FileAccess.file_exists(cache) and FileAccess.get_sha256(store.path_of(store.catalog[id]))==FileAccess.get_sha256(dir.path_join(file)),"cache and original "+file)
+		if file=="corsa.zip": expect("BANK" in info and "ACD" in info,"diagnose unsupported resources")
+		store.scan()
+		var car:=store.load_mod(id)
+		expect(car and car.get_meta("extent").is_equal_approx(Vector3(1.8,1.25,4)),"dimensions on reload "+file+" "+store.last_report.describe())
+		if not car: continue
+		var pieces:=car.get_child(0)
+		var mat=pieces.get_child(0).get_active_material(0)
+		if file=="beam.zip":
+			expect(pieces.get_child_count()==2 and pieces.has_node("body_a") and not pieces.has_node("body_b"),"JBeam slot and PC choice")
+			expect(is_equal_approx(mat.metallic,0.2) and mat.albedo_texture!=null,"DDS baseColorMap and JSON")
+			expect(car.has_meta("engine_loop") and car.get_meta("engine_loop").loop_end==1024,"compatible PCM engine loop")
+		if file=="corsa.zip" or file.ends_with("kn5"):
+			expect(mat.albedo_texture!=null and is_equal_approx(mat.roughness,0.5),"KN5 embedded PNG and scalar")
+		if file in ["beam.zip","corsa.zip"]:
+			expect(car.has_meta("integrated_cabin"),"built-in cabin "+file)
+			var world:=Stage.new()
+			root.add_child(world)
+			world.setup(false,1)
+			var circuit:=Circuit.new()
+			world.add_child(circuit)
+			circuit.build()
+			var d:=Driver.new()
+			world.add_child(d)
+			d.setup(car,world.camera,circuit.get_meta("spawn"))
+			d.change_camera()
+			d.change_camera()
+			expect(d.camera_mode==2 and d.model.visible,"cockpit "+file)
+			d.throttle=1
+			for i in 65: await physics_frame
+			expect(d.is_on_floor() and d.speed>2,"accelerate "+file)
+			world.free()
+		else: car.free()
+		DirAccess.remove_absolute(cache)
+		car=store.load_mod(id)
+		expect(car and FileAccess.file_exists(cache),"rebuild missing cache "+file)
+		if car: car.free()

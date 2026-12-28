@@ -10,7 +10,11 @@ var steer_angle := 0.0
 var speed := 0.0
 var brake := false
 var camera_mode := 0
-var stopped := false
+var engine:AudioStreamPlayer
+var stopped := false:
+	set(value):
+		stopped=value
+		if engine: engine.stream_paused=value
 var interior: Node3D
 var extent := Vector3(1.94,1.29,4.45)
 var camera_yaw := 0.0
@@ -19,6 +23,12 @@ var braking := false
 func setup(car: Node3D, cam: Camera3D, spawn:Transform3D, cabin:Node3D=null) -> void:
 	model = car
 	add_child(car)
+	if car.has_meta("engine_loop"):
+		engine=AudioStreamPlayer.new()
+		engine.stream=car.get_meta("engine_loop")
+		engine.volume_db=-12.0
+		add_child(engine)
+		engine.play()
 	interior = cabin
 	if interior: add_child(interior)
 	extent = car.get_meta("extent",extent)
@@ -45,13 +55,14 @@ func reset() -> void:
 	update_camera(1.0,true)
 
 func change_camera() -> void:
-	camera_mode = (camera_mode+1) % (3 if interior else 2)
+	camera_mode = (camera_mode+1) % (3 if interior or model.has_meta("integrated_cabin") else 2)
 	update_camera(1.0,true)
 
 func _physics_process(dt:float) -> void:
 	if stopped: return
 	var gas := clampf(throttle,-1,1)
 	var v := absf(speed)
+	if engine: engine.pitch_scale=1.0+minf(v/42.0,1.1)
 	var grounded := is_on_floor()
 	braking = brake or speed*gas<0
 	var max_steer := lerpf(0.55,0.102,clampf(v/35.0,0.0,1.0))

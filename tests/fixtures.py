@@ -84,3 +84,83 @@ with zipfile.ZipFile(OUT/'link.zip', 'w') as archive:
 package('ambiguous.zip', {'first.glb': car, 'second.glb': car})
 package('mixed.zip', {'assets/mesh.glb': car, 'assets/readme.txt': b'b'*100000})
 package('payload.zip', {'extra/large.bin': bytes(range(256))*2048})
+
+# Synthetic, self-contained files, without content extracted from commercial games.
+def dds():
+    # 4x4 solid BC1 block.
+    header = struct.pack('<7I', 124, 0x81007, 4, 4, 8, 0, 0) + bytes(44)
+    header += struct.pack('<II4s', 32, 4, b'DXT1') + bytes(20)
+    return b'DDS ' + header + struct.pack('<I', 0x1000) + bytes(16) + struct.pack('<HHI', 0x07e0, 0, 0)
+
+
+def dae(labels, w, h, z=0):
+    base = ' '.join(f'{x*w} {y*2} {a*h}' for a in (0, 1) for y in (-1, 1) for x in (-1, 1))
+    faces = [4,5,7,6, 0,2,3,1, 0,4,6,2, 1,3,7,5, 0,1,5,4, 2,6,7,3]
+    refs = ' '.join(f'{v} {i%4}' for i, v in enumerate(faces))
+    nodes = ''.join(f'<node name="{name}"><translate>0 0 {z}</translate><instance_geometry url="#Geo">'
+                    '<bind_material><technique_common><instance_material symbol="body" target="#mat"/>'
+                    '</technique_common></bind_material></instance_geometry></node>' for name in labels)
+    return f'''<?xml version="1.0"?>
+    <COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+    <asset><unit meter="1"/><up_axis>Z_UP</up_axis></asset>
+    <library_materials><material id="mat" name="paint"/></library_materials>
+    <library_geometries><geometry id="Geo"><mesh>
+    <source id="xyz"><float_array count="24">{base}</float_array>
+    <technique_common><accessor count="8" stride="3"/></technique_common></source>
+    <source id="uv"><float_array count="8">0 0 1 0 1 1 0 1</float_array>
+    <technique_common><accessor count="4" stride="2"/></technique_common></source>
+    <vertices id="v"><input semantic="POSITION" source="#xyz"/></vertices>
+    <polylist count="6" material="body"><input semantic="VERTEX" source="#v" offset="0"/>
+    <input semantic="TEXCOORD" source="#uv" offset="1"/><vcount>4 4 4 4 4 4</vcount>
+    <p>{refs}</p></polylist></mesh></geometry></library_geometries>
+    <library_visual_scenes><visual_scene id="scene"><node>{nodes}</node></visual_scene></library_visual_scenes>
+    <scene><instance_visual_scene url="#scene"/></scene></COLLADA>'''
+
+
+def kn5(version=6):
+    def u32(i):
+        return struct.pack('<I', i)
+
+    def string(s):
+        return u32(len(s))+s.encode('ascii')
+
+    data = b'sc6969'+u32(version)+(u32(0) if version == 6 else b'')
+    data += u32(1)+u32(1)+string('paint.png')+u32(len(png()))+png()
+    data += u32(1)+string('body')+string('ksPerPixel')+bytes(6)+u32(1)
+    data += string('ksSpecularEXP')+struct.pack('<f', 6)+bytes(36)
+    data += u32(1)+string('txDiffuse')+u32(0)+string('paint.png')
+    data += u32(1)+string('ROOT')+u32(1)+b'\1'
+    data += struct.pack('<16f', 1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1)
+    data += u32(2)+string('COCKPIT_HR')+u32(0)+b'\1\1\1\0'
+    pts = [(x*.9, y*1.25, z*2) for y in (0,1) for z in (-1,1) for x in (-1,1)]
+    data += u32(len(pts))
+    for (x,y,z) in pts:
+        data += struct.pack('<11f',x,y,z, 0,1,0, (x+.9)/1.8,(z+2)/4, 1,0,0)
+    return data+u32(36)+car[-72:]+bytes(16)+bytes(16)+b'\1'
+
+
+beam = 'backup/vehicles/example/'
+wav = b'RIFF'+struct.pack('<I', 36+2048)+b'WAVEfmt '+struct.pack('<IHHIIHH',16,1,1,22050,44100,2,16)
+wav += b'data'+struct.pack('<I',2048)+bytes(2048)
+package('beam.zip', {
+    beam+'chassis.dae': dae(['body_a','body_b'], .9,.9),
+    beam+'interior.dae': dae(['interior'], .7,.35,.9),
+    beam+'info.json': '{"default_pc":"touring"}',
+    beam+'sport.pc': '{"parts":{"body":"b"}}',
+    beam+'touring.pc': '{"parts":{"body":"a"}}',
+    beam+'parts.jbeam': '''{ // example
+    "a":{"slotType":"body","flexbodies":[["mesh","[group]"],["body_a",[]],]},
+    "b":{"slotType":"body","flexbodies":[["mesh","[group]"],["body_b",[]]]}}''',
+    beam+'main.materials.json': json.dumps({'body': {'mapTo':'paint','Stages':[
+        {'baseColorMap':'/vehicles/example/paint.dds','metallicFactor':.2,'roughnessFactor':.28}]}}),
+    beam+'paint.dds': dds(), beam+'sounds/engine.wav': wav})
+vehicle = 'export/content/cars/fixture/'
+package('corsa.zip', {vehicle+'data/lods.ini':'[LOD_0]\nFILE=high.kn5\n[LOD_1]\nFILE=low.kn5',
+    vehicle+'high.kn5':kn5(),vehicle+'low.kn5':bytes(4096),vehicle+'collider.kn5':bytes(8192),
+    vehicle+'data.acd':b'', vehicle+'sfx/vehicle.bank':b''})
+(OUT/'direct.kn5').write_bytes(kn5(5))
+(OUT/'direct.dae').write_text(dae(['body'], .9,1.25))
+(OUT/'truncated.kn5').write_bytes(kn5()[:-1])
+(OUT/'invalid.dae').write_text(dae(['body'],.9,1).replace('<p>4','<p>9999'))
+(OUT/'unavailable.kn5').write_bytes(b'sc6969'+struct.pack('<II',6,1)+bytes(32))
+package('two_cars.zip',{'vehicles/a/a.dae':b'','vehicles/b/b.dae':b''})

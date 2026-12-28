@@ -137,7 +137,18 @@ check_apk() {
   adb shell wm user-rotation lock 1
   adb shell wm fixed-to-user-rotation enabled
   wait_for_screen 1280 720
-  launch_game
+  if [[ "$2" == candidate ]]; then
+    python3 tests/fixtures.py "$RUNNER_TEMP/fixture"
+    adb push "$RUNNER_TEMP/fixture/beam.zip" /sdcard/Download/MODRIVE-test.zip
+    adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/MODRIVE-test.zip
+    launch_game --import-zip
+    out=evidence/candidate-restored
+    mkdir -p "$out"
+    adb shell am force-stop "$package"
+    launch_game --restored
+  else
+    launch_game
+  fi
   if [[ "$2" == published ]]; then
     out="evidence/$2-portrait"
     mkdir -p "$out"

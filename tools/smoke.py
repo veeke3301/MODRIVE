@@ -94,8 +94,91 @@ def section(name, x, y):
                    orange(f, (655,190,740,370)) > 0.01)
 
 
+def green_car(frame):
+    # The disposable DAE has a solid green DDS paint. No demo car uses this color.
+    pixels = samples(frame, (650,215,705,395))
+    return sum(g > 48 and g > r*1.35 and g > b*1.18 for r,g,b in pixels)/len(pixels) > .045
+
+
+def pick_zip():
+    """Only touch DocumentsUI on the fresh, isolated CI emulator."""
+    import re
+    import xml.etree.ElementTree as ET
+    drawer = downloads = selected = False
+    for attempt in range(10):
+        time.sleep(2)
+        (OUT/f'picker-{attempt}.png').write_bytes(adb('exec-out', 'screencap', '-p', binary=True))
+        focus = adb('shell', 'dumpsys', 'window', 'windows')
+        line = next((s for s in focus.splitlines() if 'mCurrentFocus=' in s), '')
+        if selected and APP in line:
+            return
+        try:
+            adb('shell','uiautomator','dump','/sdcard/picker.xml')
+            xml = adb('exec-out','cat','/sdcard/picker.xml')
+            (OUT/f'picker-{attempt}.xml').write_text(xml)
+            nodes = [n.attrib for n in ET.fromstring(xml).iter('node')
+                     if 'documentsui' in n.get('package','').lower() and n.get('enabled')=='true']
+        except (ET.ParseError, subprocess.CalledProcessError):
+            continue
+        if not nodes:
+            if selected and any(APP in s and 'mResumedActivity' in s for s in
+                                adb('shell','dumpsys','activity','activities').splitlines()):
+                return
+            continue
+        def find(pred):
+            return next((n for n in nodes if pred(n)), None)
+        target = None
+        if selected:
+            target = find(lambda n:n['text'].lower() in {'select','open','ok'} or
+                          n['resource-id'].endswith(('/action_menu_select','/button1')))
+        else:
+            target = find(lambda n:'modrive-test' in n['text'].lower())
+            if target:
+                selected = True
+            elif not downloads:
+                target = find(lambda n:n['text'].lower()=='downloads' and
+                              ('title' in n['resource-id'] or n['class']=='android.widget.CheckedTextView'))
+                if target:
+                    downloads = True
+            if not target and not drawer:
+                target = find(lambda n:'root' in n['content-desc'].lower() or
+                              'navigation drawer' in n['content-desc'].lower())
+                if target:
+                    drawer = True
+        if target:
+            print('DocumentsUI', target['text'], target['content-desc'], target['bounds'])
+            x0,y0,x1,y1=map(int,re.findall(r'\d+',target['bounds']))
+            adb('shell','input','tap',(x0+x1)//2,(y0+y1)//2)
+    raise RuntimeError('Could not select the local fixture via DocumentsUI')
+
+
+def import_zip():
+    section('choose_zip',1250,66)
+    tap(346,682)
+    pick_zip()
+    capture('installed',lambda f: orange(f,(628,260,90,44))>.09,40)
+    tap(92,100)
+    capture('after_install',home_visible)
+    section('car_list',225,335)
+    tap(264,360)
+    capture('imported_car',green_car,40)
+    tap(92,100)
+    capture('imported_home',lambda f: green_car(f) and orange(f,(65,195,330,75))>.50)
+    print('PASS DocumentsUI ZIP, car list and DDS paint. Process',pid)
+
+
 time.sleep(4)
 pid = process_id()
+if '--restored' in sys.argv:
+    menu = capture('restored',lambda f: green_car(f) and orange(f,(65,195,330,75))>.50,80)
+    width,height = menu.size
+    tap(220,225)
+    capture('restored_track',lambda f:orange(f,(1250,610,108,124))>.38 and green_car(f),60)
+    x,y = round(1310*width/1440),round(680*height/810)
+    adb('shell','input','swipe',x,y,x,y,3000)
+    capture('restored_drive',lambda f:orange(f,(1250,610,108,124))>.38 and green_car(f))
+    print('PASS imported car after restart and driving. Process',pid)
+    sys.exit(0)
 menu = capture('menu', home_visible, 80)
 if '--menu-only' in sys.argv:
     print('PASS cold launch from portrait. Process', pid)
@@ -124,3 +207,5 @@ tap(720,494)
 capture('returned', home_visible, 45)
 assert APP in adb('shell', 'dumpsys', 'activity', 'activities')
 print('PASS all tabs, orbit, track, camera, acceleration, pause and return. Process', pid)
+if '--import-zip' in sys.argv:
+    import_zip()

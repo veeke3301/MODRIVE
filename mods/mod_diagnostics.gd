@@ -22,5 +22,5 @@ func foreign(files) -> bool:
 			"kn5", "acd": found["Assetto Corsa · KN5/ACD"] = true
 			"dds": found["DDS"] = true
 	if not found.is_empty():
-		return fail("Нужна конвертация (%s). Импортируйте статическую модель GLB со встроенными PNG/JPEG." % ", ".join(found.keys()))
-	return fail("Нужен GLB или ZIP с mod.json в корне.")
+		return fail("Не найдена модель автомобиля (%s). Нужны DAE, открытый KN5 или GLB." % ", ".join(found.keys()))
+	return fail("Выберите GLB, DAE, открытый KN5 или ZIP с моделью.")

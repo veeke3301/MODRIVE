@@ -1,0 +1,255 @@
+extends RefCounted
+## Compact COLLADA scene reader. Each document is discarded before reading the next one.
+var pack
+var builder
+var report
+var config
+var file:String
+var geometry:={}
+var materials:={}
+var effects:={}
+var images:={}
+var basis:=Transform3D.IDENTITY
+var floats_left:=0
+var instances:=0
+var xml_count:=0
+
+func parse(data:PackedByteArray) -> Dictionary:
+	var xml:=XMLParser.new()
+	if xml.open_buffer(data)!=OK: return {}
+	var stack:=[{"children":[]}]
+	while true:
+		var result:=xml.read()
+		if result==ERR_FILE_EOF: break
+		if result!=OK or stack.size()>80 or xml_count>120000 or pack.job.cancelled(): return {}
+		var top:Dictionary=stack.back()
+		match xml.get_node_type():
+			XMLParser.NODE_ELEMENT:
+				xml_count+=1
+				var tag:=xml.get_node_name().get_slice(":",xml.get_node_name().count(":"))
+				var n:={"tag":tag,"attr":{},"children":[],"text":""}
+				if xml.get_attribute_count()>48: return {}
+				for a in xml.get_attribute_count():
+					var value:=xml.get_attribute_value(a)
+					if value.length()>2048: return {}
+					n.attr[xml.get_attribute_name(a)]=value
+				top.children.append(n)
+				if not xml.is_empty(): stack.append(n)
+			XMLParser.NODE_ELEMENT_END:
+				if stack.size()==1 or xml.get_node_name().get_slice(":",xml.get_node_name().count(":"))!=top.tag: return {}
+				stack.pop_back()
+			XMLParser.NODE_TEXT, XMLParser.NODE_CDATA:
+				if stack.size()>1 and top.tag in ["float_array","p","vcount","matrix","translate","rotate","scale","up_axis","color","init_from","source"]:
+					top.text+=xml.get_node_data()
+			XMLParser.NODE_UNKNOWN:
+				if "DOCTYPE" in xml.get_node_name().to_upper() or "ENTITY" in xml.get_node_name().to_upper(): return {}
+	if stack.size()!=1 or stack[0].children.size()!=1: return {}
+	return stack[0].children[0]
+
+func child(n:Dictionary, tag:String) -> Dictionary:
+	for item in n.get("children",[]):
+		if item.tag==tag: return item
+	return {}
+
+func each(n:Dictionary,tag:String) -> Array:
+	var result:=[]
+	for item in n.get("children",[]):
+		if item.tag==tag: result.append(item)
+	return result
+
+func attr(n:Dictionary,key:String,fallback:="") -> String:
+	return n.get("attr",{}).get(key,fallback)
+
+func value(n:Dictionary,tag:String) -> String:
+	return child(n,tag).get("text","").strip_edges()
+
+func numbers(n:Dictionary) -> PackedFloat64Array:
+	var s:String=n.get("text","")
+	if s.is_empty() or s.length()>floats_left*20: return PackedFloat64Array()
+	var array:=s.replace("\n"," ").replace("\t"," ").replace("\r"," ").split_floats(" ",false)
+	floats_left-=array.size()
+	if floats_left<0: return PackedFloat64Array()
+	return array
+
+func read(source, output, settings, path:String) -> bool:
+	pack=source
+	builder=output
+	config=settings
+	report=pack.report
+	file=path
+	# XML text, number arrays and the indexed vertex table coexist during parsing.
+	floats_left=mini(24000000,pack.job.budget/12)
+	var root:=parse(pack.bytes(file,pack.job.budget/3))
+	if root.get("tag")!="COLLADA": return report.fail("Неверный или слишком сложный XML COLLADA · "+file)
+	var asset:=child(root,"asset")
+	var unit:=attr(child(asset,"unit"),"meter","1").to_float()
+	if not is_finite(unit) or unit<=0 or unit>1000: return report.fail("Неизвестный масштаб DAE · "+file)
+	match value(asset,"up_axis"):
+		"Z_UP": basis.basis=Basis(Vector3.LEFT,Vector3.BACK,Vector3.UP)
+		"X_UP": basis.basis=Basis(Vector3.UP,Vector3.LEFT,Vector3.BACK)
+		"Y_UP","": pass
+		_: return report.fail("Неизвестная вертикальная ось DAE · "+file)
+	basis.basis=basis.basis.scaled(Vector3.ONE*unit)
+	for image in each(child(root,"library_images"),"image"):
+		images[attr(image,"id")]=value(image,"init_from")
+	for effect in each(child(root,"library_effects"),"effect"):
+		effects[attr(effect,"id")]=read_effect(child(effect,"profile_COMMON"))
+	for mat in each(child(root,"library_materials"),"material"):
+		var name:=attr(mat,"name",attr(mat,"id"))
+		var fx:=attr(child(mat,"instance_effect"),"url").trim_prefix("#")
+		materials[attr(mat,"id")]=[name,effects.get(fx,{})]
+	for geo in each(child(root,"library_geometries"),"geometry"):
+		geometry[attr(geo,"id")]=geo
+	var scenes:=each(child(root,"library_visual_scenes"),"visual_scene")
+	var main:=attr(child(child(root,"scene"),"instance_visual_scene"),"url").trim_prefix("#")
+	for scene in scenes:
+		if main and attr(scene,"id")!=main: continue
+		for n in each(scene,"node"):
+			if not visit(n,basis): return false
+		break
+	if not instances:
+		for id in geometry:
+			var geo:Dictionary=geometry[id]
+			var label:=attr(geo,"name",id)
+			if config.accept(label) and not mesh(geo,label,basis,{}): return false
+	return not report.error
+
+func read_effect(profile:Dictionary) -> Dictionary:
+	var out:={}
+	var refs:={}
+	for param in each(profile,"newparam"):
+		var key:=attr(param,"sid")
+		if child(param,"surface"): refs[key]=value(child(param,"surface"),"init_from")
+		if child(param,"sampler2D"): refs[key]=value(child(param,"sampler2D"),"source")
+	var technique:=child(profile,"technique")
+	for tag in ["phong","lambert","blinn","constant"]:
+		var diffuse:=child(child(technique,tag),"diffuse")
+		if not diffuse: continue
+		var key:=attr(child(diffuse,"texture"),"texture")
+		for i in 2: key=refs.get(key,key)
+		if key: out["baseColorMap"]=images.get(key,key)
+		var color:=numbers(child(diffuse,"color"))
+		if color.size() in [3,4]: out["baseColor"]=Array(color)
+		break
+	return out
+
+func visit(n:Dictionary, pose:Transform3D) -> bool:
+	if pack.job.cancelled(): return false
+	for op in n.children:
+		if op.tag not in ["matrix","translate","scale","rotate"]: continue
+		var v:=numbers(op)
+		if op.tag=="matrix" and v.size()==16:
+			pose*=Transform3D(Basis(Vector3(v[0],v[4],v[8]),Vector3(v[1],v[5],v[9]),Vector3(v[2],v[6],v[10])),Vector3(v[3],v[7],v[11]))
+		elif op.tag=="translate" and v.size()==3: pose=pose.translated_local(Vector3(v[0],v[1],v[2]))
+		elif op.tag=="scale" and v.size()==3: pose=pose.scaled_local(Vector3(v[0],v[1],v[2]))
+		elif op.tag=="rotate" and v.size()==4 and Vector3(v[0],v[1],v[2]).length()>0:
+			pose=pose.rotated_local(Vector3(v[0],v[1],v[2]).normalized(),deg_to_rad(v[3]))
+		else: return report.fail("Некорректная матрица DAE · "+file)
+	for item in each(n,"instance_geometry"):
+		instances+=1
+		var id:=attr(item,"url").trim_prefix("#")
+		var label:=attr(n,"name",attr(n,"id",id))
+		if not config.accept(label): continue
+		if not geometry.has(id): return report.fail("Нет локальной геометрии DAE · "+id)
+		var bindings:={}
+		for m in each(child(child(item,"bind_material"),"technique_common"),"instance_material"):
+			bindings[attr(m,"symbol")]=attr(m,"target").trim_prefix("#")
+		if not mesh(geometry[id],label,pose,bindings): return false
+	for nested in each(n,"node"):
+		if not visit(nested,pose): return false
+	return true
+
+func mesh(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary) -> bool:
+	if not pose.is_finite() or absf(pose.basis.determinant())<1.0e-14:
+		return report.fail("Вырожденная матрица DAE · "+label)
+	var data:=child(geo,"mesh")
+	var sources:={}
+	for src in each(data,"source"):
+		var raw:=child(src,"float_array")
+		if not raw: continue
+		var acc:=child(child(src,"technique_common"),"accessor")
+		var step:=attr(acc,"stride","3").to_int()
+		var offset:=attr(acc,"offset","0").to_int()
+		var values:=numbers(raw)
+		if step<1 or step>32 or offset<0 or values.is_empty() or offset>=values.size():
+			return report.fail("Повреждён массив DAE · "+label)
+		sources[attr(src,"id")]=[values,step,offset]
+	for verts in each(data,"vertices"):
+		for input in each(verts,"input"):
+			if attr(input,"semantic")!="POSITION": continue
+			var key:=attr(input,"source").trim_prefix("#")
+			if sources.has(key): sources[attr(verts,"id")]=sources[key]
+	for block in data.get("children",[]):
+		if block.tag not in ["triangles","polylist"]: continue
+		var symbol:=attr(block,"material")
+		var key:String=bindings.get(symbol,symbol)
+		var appearance:Array=materials.get(key,[key if key else label,{}])
+		var mat:Dictionary=config.material(appearance[0],appearance[1],file.get_base_dir())
+		if not primitive(block,label,pose,sources,mat):
+			return report.fail("Повреждены индексы DAE · "+label+" · "+file)
+	return true
+
+func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary,mat:Dictionary) -> bool:
+	var size:=0
+	var inputs:={}
+	for inp in each(block,"input"):
+		var offset:=attr(inp,"offset","0").to_int()
+		if offset<0 or offset>31: return false
+		size=maxi(size,offset+1)
+		var sem:=attr(inp,"semantic")
+		if sem=="VERTEX": sem="POSITION"
+		if sem not in ["POSITION","NORMAL","TEXCOORD"] or sem in inputs: continue
+		var ref:=attr(inp,"source").trim_prefix("#")
+		if not sources.has(ref): return false
+		var src:Array=sources[ref]
+		if src[1]<(2 if sem=="TEXCOORD" else 3): return false
+		inputs[sem]=[offset,src[0],src[1],src[2]]
+	if not inputs.has("POSITION"): return false
+	var refs:=numbers(child(block,"p"))
+	if refs.is_empty() or refs.size()%size or refs.size()/size>6000000: return false
+	var poly:=numbers(child(block,"vcount"))
+	if block.tag=="polylist" and poly.is_empty(): return false
+	var count:=attr(block,"count").to_int()
+	if count<1 or count>2000000 or (poly and count!=poly.size()) or (not poly and count*3*size!=refs.size()): return false
+	var pos:=PackedVector3Array()
+	var norm:=PackedVector3Array()
+	var uv:=PackedVector2Array()
+	var idx:=PackedInt32Array()
+	var lookup:={}
+	var start:=0
+	var a:Array=inputs.POSITION
+	var b:Array=inputs.get("NORMAL",[])
+	var c:Array=inputs.get("TEXCOORD",[])
+	var normal_matrix:=pose.basis.inverse().transposed()
+	var flip:=pose.basis.determinant()<0
+	for face in count:
+		if face%2048==0 and pack.job.cancelled(): return false
+		var n:=int(poly[face]) if poly else 3
+		if n<3 or n>4096 or start+n*size>refs.size(): return false
+		var first:=0
+		var prev:=0
+		for j in n:
+			var key:=Vector3i(int(refs[start+a[0]]),int(refs[start+b[0]]) if b else 0,int(refs[start+c[0]]) if c else 0)
+			start+=size
+			if not lookup.has(key):
+				if pos.size()>mini(1500000,pack.job.budget/160): return false
+				lookup[key]=pos.size()
+				var p:int=key.x*a[2]+a[3]
+				if key.x<0 or p+2>=a[1].size(): return false
+				pos.append(pose*Vector3(a[1][p],a[1][p+1],a[1][p+2]))
+				if b:
+					p=key.y*b[2]+b[3]
+					if key.y<0 or p+2>=b[1].size(): return false
+					norm.append((normal_matrix*Vector3(b[1][p],b[1][p+1],b[1][p+2])).normalized())
+				if c:
+					p=key.z*c[2]+c[3]
+					if key.z<0 or p+1>=c[1].size(): return false
+					uv.append(Vector2(c[1][p],1-c[1][p+1]))
+			var current:int=lookup[key]
+			if j==0: first=current
+			if j>=2:
+				idx.append(first)
+				idx.append(current if flip else prev)
+				idx.append(prev if flip else current)
+			prev=current
+	return start==refs.size() and builder.surface(label,pos,norm,uv,idx,mat)

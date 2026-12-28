@@ -287,7 +287,7 @@ func panel() -> void:
 				var k:String = ["car","map","interior"][i]
 				button("type:"+k,Rect2(x+(w+9)*i/3,y+230,(w-18)/3,64),KIND[k],kind==k,"",19)
 			label(x,y+359,"Размер зависит от памяти и свободного места.",19,WHITE,Text,w)
-			label(x,y+404,"GLB и ZIP · выберите один или несколько файлов.",19,MUTED,Text,w)
+			label(x,y+404,"Статические модели · GLB, DAE и открытые KN5.",19,MUTED,Text,w)
 			button("open",Rect2(x,y+480,w,82),"Выбрать файл",true,"plus",23)
 		_:
 			var selection := "map" if screen=="maps" else ("interior" if interior_tab else "car")

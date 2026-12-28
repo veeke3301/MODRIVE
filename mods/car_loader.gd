@@ -13,6 +13,9 @@ func prepare(root:Node3D, manifest:Dictionary, report) -> Node3D:
 	var bounds := AABB()
 	var first := true
 	for piece in root.get_children():
+		var key:String=piece.name.to_lower()
+		for token in ["interior","cockpit","dashboard","steeringwheel","steering_wheel"]:
+			if token in key: pivot.set_meta("integrated_cabin",true)
 		var world_box: AABB = (root.transform * piece.transform)*piece.get_aabb()
 		bounds = world_box if first else bounds.merge(world_box)
 		first = false
