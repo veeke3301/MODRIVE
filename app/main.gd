@@ -15,6 +15,8 @@ var car:Node3D
 var stage
 var driver
 var busy := false
+var import_queue:Array = []
+var import_total := 0
 var previous_angle := 0.0
 
 func _ready() -> void:
@@ -35,12 +37,13 @@ func _ready() -> void:
 	layer.add_child(ui)
 	ui.configure(self)
 	picker.access = FileDialog.ACCESS_FILESYSTEM
-	picker.file_mode = FileDialog.FILE_MODE_OPEN_FILE
+	picker.file_mode = FileDialog.FILE_MODE_OPEN_FILES
 	picker.use_native_dialog = true
-	picker.title = "MODRIVE  /  Выберите GLB или ZIP"
+	picker.title = "MODRIVE  /  Выберите моды"
+	picker.files_selected.connect(import_files)
 	picker.file_selected.connect(import_file)
 	# Android content providers frequently omit the file extension or return a generic MIME type.
-	if OS.get_name()!="Android": picker.filters = PackedStringArray(["*.glb, *.zip ; MODRIVE","* ; Все файлы"])
+	if OS.get_name()!="Android": picker.filters = PackedStringArray(["*.glb, *.zip, *.dae, *.kn5 ; MODRIVE","* ; Все файлы"])
 	add_child(picker)
 	get_viewport().size_changed.connect(reframe)
 	build_studio()
@@ -141,20 +144,46 @@ func open_picker() -> void:
 	picker.popup_centered_ratio(0.86)
 
 func import_file(path:String) -> void:
-	if busy: return
+	await import_files(PackedStringArray([path]))
+
+func import_files(paths:PackedStringArray) -> void:
+	if busy or paths.is_empty(): return
 	busy=true
+	ui.touches.clear()
+	ui.hitboxes.clear()
 	ui.queue_redraw()
-	await get_tree().process_frame
-	await get_tree().process_frame
-	var id := store.install(path,ui.kind)
+	import_total=paths.size()
+	import_queue=Array(paths)
+	var installed:=0
+	var last:=""
+	var errors:PackedStringArray=[]
+	while import_queue:
+		var path:String=import_queue.pop_front()
+		var id:=await store.install_async(path,ui.kind,get_tree())
+		if id:
+			installed+=1
+			last=id
+		elif store.last_report.error:
+			errors.append(store.last_report.error)
 	busy=false
-	if id:
+	if installed:
 		ui.show_screen("mods")
 		ui.page = floori((store.catalog.size()-1)/4.0)
-		ui.note("Установлен мод «"+title(id)+"»\n"+store.last_report.describe())
 		save()
-	else:
+	if import_total==1 and installed:
+		ui.note("Установлен мод «"+title(last)+"»\n"+store.last_report.describe())
+	elif import_total==1:
 		ui.note(store.last_report.describe())
+	else:
+		ui.note("Установлено %d из %d\n%s" % [installed,import_total,"\n".join(errors)])
+	ui.queue_redraw()
+
+func cancel_import() -> void:
+	import_queue.clear()
+	if store.job: store.job.cancel()
+
+func _exit_tree() -> void:
+	store.shutdown()
 
 func play() -> void:
 	if driver: return
@@ -197,7 +226,10 @@ func leave() -> void:
 	ui.show_screen("home")
 
 func back() -> void:
-	if busy or picker.visible: return
+	if busy:
+		cancel_import()
+		return
+	if picker.visible: return
 	match ui.screen:
 		"drive": pause_game(true)
 		"pause": pause_game(false)
@@ -212,7 +244,10 @@ func _notification(what:int) -> void:
 		if driver: pause_game(true)
 
 func _unhandled_key_input(e:InputEvent) -> void:
-	if not e.pressed or e.echo or busy or picker.visible: return
+	if not e.pressed or e.echo or picker.visible: return
+	if busy:
+		if e.keycode==KEY_ESCAPE: cancel_import()
+		return
 	match e.keycode:
 		KEY_ESCAPE: back()
 		KEY_ENTER:

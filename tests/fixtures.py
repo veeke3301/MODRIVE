@@ -69,3 +69,18 @@ package('traversal.zip', {'../oops': b'X'})
 package('foreign.zip', {'vehicles/a/car.jbeam': b'{}', 'levels/test/model.kn5': b'abc'})
 package('invalid.zip', {'mod.json': b'[]'})
 package('duplicate.zip', {'mod.json': b'{}', 'Mod.json': b'{}'})
+
+# Wrappers from Android file managers, nested scheme 1 and ZIP64 local headers.
+with zipfile.ZipFile(OUT/'wrapper.zip', 'w') as archive:
+    archive.comment = b'export'
+    with archive.open('export/mesh.GLB', 'w', force_zip64=True) as f:
+        f.write(car)
+package('nested.zip', {'outer/inner/mod.json': json.dumps(dict(id='nested', type='car',
+        name='Nested', schema=1, version='1', model='sub/model.glb')), 'outer/inner/sub/model.glb': car})
+with zipfile.ZipFile(OUT/'link.zip', 'w') as archive:
+    entry = zipfile.ZipInfo('link.glb')
+    entry.external_attr = 0o120777 << 16
+    archive.writestr(entry, car)
+package('ambiguous.zip', {'first.glb': car, 'second.glb': car})
+package('mixed.zip', {'assets/mesh.glb': car, 'assets/readme.txt': b'b'*100000})
+package('payload.zip', {'extra/large.bin': bytes(range(256))*2048})

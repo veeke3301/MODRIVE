@@ -1,4 +1,5 @@
 extends RefCounted
+const Job = preload("res://mods/import_job.gd")
 const Report = preload("res://mods/mod_diagnostics.gd")
 const Pack = preload("res://mods/package_reader.gd")
 const Textures = preload("res://mods/texture_converter.gd")
@@ -16,10 +17,24 @@ var disabled := []
 var issues := []
 var labels := ConfigFile.new()
 var last_report := Report.new()
+var job
+var worker:Thread
+
+func cleanup() -> void:
+	for filename in [".installing",".converting"]:
+		var temporary:=directory.path_join(filename)
+		if FileAccess.file_exists(temporary):
+			DirAccess.remove_absolute(temporary)
+
+func shutdown() -> void:
+	if job: job.cancel()
+	if worker and worker.is_started(): worker.wait_to_finish()
+	cleanup()
 
 func _init(folder := "user://mods") -> void:
 	directory = ProjectSettings.globalize_path(folder)
 	DirAccess.make_dir_recursive_absolute(directory)
+	cleanup()
 	scan()
 
 func scan() -> void:
@@ -31,7 +46,7 @@ func scan() -> void:
 		var report := Report.new()
 		var pack := Pack.new()
 		var tokens := filename.trim_suffix(".mod").split(".")
-		if tokens.size()!=2 or not pack.open(directory.path_join(filename),tokens[1],report,labels.get_value("names",tokens[0],tokens[0])) or pack.manifest.id!=tokens[0] or pack.manifest.type!=tokens[1]:
+		if tokens.size()!=2 or not Pack.valid_id(tokens[0]) or not pack.open(directory.path_join(filename),tokens[1],report,labels.get_value("names",tokens[0],tokens[0]),null,tokens[0]) or pack.manifest.id!=tokens[0] or pack.manifest.type!=tokens[1]:
 			issues.append(filename+" · "+report.describe())
 			continue
 		catalog[pack.manifest.id] = pack.manifest
@@ -44,7 +59,7 @@ func path_of(m:Dictionary) -> String:
 
 func get_pack(m:Dictionary, report) -> RefCounted:
 	var pack := Pack.new()
-	if not pack.open(path_of(m),m.type,report,m.name): return null
+	if not pack.open(path_of(m),m.type,report,m.name,null,m.id) or pack.manifest.id!=m.id or pack.manifest.type!=m.type: return null
 	return pack
 
 func load_mod(id:String) -> Node3D:
@@ -57,14 +72,19 @@ func load_mod(id:String) -> Node3D:
 	if not pack: return null
 	return instantiate(pack,last_report)
 
-func instantiate(pack, report) -> Node3D:
+func instantiate(pack, report, prepared:Dictionary={}) -> Node3D:
 	var m:Dictionary = pack.manifest
-	var textures := Textures.new()
+	var textures = prepared.get("textures",Textures.new())
 	if m.type=="library":
 		for f in pack.names:
 			if f.get_extension().to_lower() in ["png","jpg","jpeg"] and not textures.convert(pack.bytes(f),report): return null
 		return Node3D.new()
-	var root := assets.convert(m.model,pack.bytes(m.model),report,textures)
+	var root:Node3D
+	if prepared.has("state"):
+		root=assets.decoders.glb.scene(prepared.state,report)
+		prepared.erase("state")
+	else:
+		root=assets.convert(m.model,pack.bytes(m.model),report,textures)
 	if not root: return null
 	var libs := {}
 	for id in m.get("dependencies",[]):
@@ -77,50 +97,80 @@ func instantiate(pack, report) -> Node3D:
 	return loaders[m.type].prepare(root,m,report)
 
 func install(source:String, kind:String) -> String:
-	last_report = Report.new()
-	var pending := directory.path_join(".installing")
-	var id := stage(source,kind,pending)
-	if FileAccess.file_exists(pending): DirAccess.remove_absolute(pending)
+	if job: return ""
+	job=Job.new()
+	return finish(prepare(source,kind,job))
+
+func install_async(source:String, kind:String, tree:SceneTree) -> String:
+	if job: return ""
+	job=Job.new()
+	worker=Thread.new()
+	if worker.start(prepare.bind(source,kind,job))!=OK:
+		last_report=Report.new()
+		last_report.fail("Не удалось запустить фоновый импорт.")
+		job=null
+		return ""
+	while worker.is_alive():
+		await tree.process_frame
+	return finish(worker.wait_to_finish())
+
+# No active nodes or shared catalog mutations on this worker.
+func prepare(source:String, kind:String, task) -> Dictionary:
+	var report:=Report.new()
+	var result:={"report":report}
+	var pending:=directory.path_join(".installing")
+	if not task.copy(source,pending,report): return result
+	var pack:=Pack.new()
+	if not pack.open(pending,kind,report,source.uri_decode().get_file(),task): return result
+	var m:=pack.manifest
+	if FileAccess.file_exists(path_of(m)):
+		report.fail("Этот мод уже установлен · "+m.id)
+		return result
+	if task.cancelled(): return result
+	task.step("Распаковка и чтение модели",50)
+	if m.type!="library" and m.model.get_extension().to_lower()=="glb":
+		var bytes:=pack.bytes(m.model)
+		if report.error or task.cancelled(): return result
+		task.step("Геометрия и материалы",78)
+		var textures:=Textures.new()
+		result["textures"]=textures
+		result["state"]=assets.decoders.glb.decode(bytes,report,textures)
+		if not result.state: return result
+	result["pack"]=pack
+	task.step("Проверка 3D-сцены",94)
+	return result
+
+func finish(plan:Dictionary) -> String:
+	last_report=plan.get("report",Report.new())
+	var id:=""
+	if job.cancelled():
+		last_report.fail("Импорт отменён.")
+	elif plan.has("pack") and not last_report.error and job.commit_allowed():
+		id=commit_package(plan)
+	elif not last_report.error:
+		last_report.fail("Не удалось подготовить мод.")
+	cleanup()
+	worker=null
+	job=null
 	return id
 
-func stage(source:String, kind:String, pending:String) -> String:
-	# SAF may provide content:// URIs without a file suffix or a known length.
-	var input := FileAccess.open(source,FileAccess.READ)
-	if not input or input.get_length()>Pack.MAX_SIZE:
-		last_report.fail("Не удалось открыть файл или его размер превышает 64 МиБ.")
-		return ""
-	var out := FileAccess.open(pending,FileAccess.WRITE)
-	if not out:
-		last_report.fail("Не удалось создать временную копию.")
-		return ""
-	var copied := 0
-	while not input.eof_reached():
-		var chunk := input.get_buffer(256*1024)
-		if chunk.is_empty(): break
-		copied += chunk.size()
-		if copied>Pack.MAX_SIZE or not out.store_buffer(chunk):
-			last_report.fail("Превышен размер файла или закончилось место.")
-			return ""
-	out.close()
-	var pack := Pack.new()
-	var label := source.uri_decode().get_file()
-	if not pack.open(pending,kind,last_report,label): return ""
-	var m:Dictionary = pack.manifest
+func commit_package(plan:Dictionary) -> String:
+	var pack=plan.pack
+	var m:Dictionary=pack.manifest
 	if catalog.has(m.id) or FileAccess.file_exists(path_of(m)):
-		last_report.fail("Уже установлен мод с id "+m.id+". Для другой версии укажите новый id.")
+		last_report.fail("Этот мод уже установлен · "+m.id)
 		return ""
-	var sample := instantiate(pack,last_report)
+	var sample := instantiate(pack,last_report,plan)
 	if not sample: return ""
 	sample.free()
-	pack.zip = null
-	if DirAccess.rename_absolute(pending,path_of(m)) != OK:
+	if last_report.error: return ""
+	if DirAccess.rename_absolute(pack.path,path_of(m)) != OK:
 		last_report.fail("Не удалось сохранить мод.")
 		return ""
 	catalog[m.id] = m
-	if not m.get("model","").is_empty() and m.id.begins_with("glb_"):
-		labels.set_value("names",m.id,m.name)
-		if labels.save(directory.path_join("labels.cfg"))!=OK:
-			last_report.warn("Не удалось сохранить название файла.")
+	labels.set_value("names",m.id,m.name)
+	if labels.save(directory.path_join("labels.cfg"))!=OK:
+		last_report.warn("Не удалось сохранить название файла.")
 	var problem := status(m.id)
 	if problem: last_report.warn(problem)
 	return m.id

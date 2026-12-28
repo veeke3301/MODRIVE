@@ -1,0 +1,181 @@
+extends RefCounted
+## Read only the entries the game needs. No archive path is ever passed to the OS.
+const U32 := 0xffffffff
+const MAX_FILES := 32768
+const CHUNK := 32768
+var entries := {}
+var names:Array[String] = []
+var path := ""
+var job
+var report
+
+static func safe_name(s:String) -> bool:
+	if s.is_empty() or s.length()>768 or s.contains("\\") or s.contains(":"): return false
+	for i in s.length():
+		if s.unicode_at(i)<32: return false
+	for part in s.trim_suffix("/").split("/"):
+		if part in ["",".",".."] or part.ends_with(" ") or part.ends_with("."): return false
+	return true
+
+func open(file:String, src:FileAccess, task, diagnostics) -> bool:
+	path=file
+	job=task
+	report=diagnostics
+	var length := src.get_length()
+	var begin := maxi(0,length-65557)
+	src.seek(begin)
+	var tail := src.get_buffer(length-begin)
+	var end := tail.size()-22
+	while end>=0 and (tail.decode_u32(end)!=0x06054b50 or end+22+tail.decode_u16(end+20)!=tail.size()):
+		end-=1
+	if end<0: return report.fail("Не найден конец ZIP. Проверьте загрузку.")
+	if tail.decode_u32(end+4)!=0 or tail.decode_u16(end+8)!=tail.decode_u16(end+10):
+		return report.fail("Многотомные ZIP не поддерживаются.")
+	var count := tail.decode_u16(end+10)
+	var size := tail.decode_u32(end+12)
+	var offset := tail.decode_u32(end+16)
+	var limit := begin+end
+	if limit>=20:
+		src.seek(limit-20)
+		if src.get_32()==0x07064b50:
+			if src.get_32()!=0: return report.fail("Многотомный ZIP64.")
+			var index := src.get_64()
+			if src.get_32()!=1 or index<0 or index>limit-76: return report.fail("Повреждён указатель ZIP64.")
+			src.seek(index)
+			var z64 := src.get_buffer(56)
+			if z64.size()!=56 or z64.decode_u32(0)!=0x06064b50 or z64.decode_u64(4)!=limit-index-32 or z64.decode_u64(16)!=0 or z64.decode_u64(24)!=z64.decode_u64(32):
+				return report.fail("Повреждён каталог ZIP64.")
+			count=z64.decode_u64(32)
+			size=z64.decode_u64(40)
+			offset=z64.decode_u64(48)
+			limit=index
+	if count<1 or count>MAX_FILES or size<46*count or size>32*1048576 or offset<0 or offset!=limit-size:
+		return report.fail("Повреждён или слишком велик каталог ZIP (до 32 768 записей).")
+	src.seek(offset)
+	var seen := {}
+	var regions := []
+	for i in count:
+		if job.cancelled(): return report.fail("Импорт отменён.")
+		var h := src.get_buffer(46)
+		if h.size()!=46 or h.decode_u32(0)!=0x02014b50: return report.fail("Некорректная запись ZIP.")
+		var flags := h.decode_u16(8)
+		var method := h.decode_u16(10)
+		var kind := (h.decode_u32(38)>>16)&0xf000
+		if flags&0x2061 or method not in [0,8] or h.decode_u16(34)!=0:
+			return report.fail("Нужен незашифрованный ZIP Store или Deflate.")
+		if kind not in [0,0x8000,0x4000]: return report.fail("Ссылки и специальные файлы в ZIP запрещены.")
+		var n := h.decode_u16(28)
+		var extra_len := h.decode_u16(30)
+		var next := src.get_position()+n+extra_len+h.decode_u16(32)
+		if n<1 or n>1024 or next>limit: return report.fail("Повреждён путь в ZIP.")
+		var raw := src.get_buffer(n)
+		var name := raw.get_string_from_utf8()
+		var key := name.trim_suffix("/").to_lower()
+		if raw.size()!=n or raw!=name.to_utf8_buffer() or not safe_name(name) or seen.has(key):
+			return report.fail("Небезопасный путь, кодировка или дубликат в ZIP · "+name.left(100))
+		seen[key]=true
+		var vals := [h.decode_u32(24),h.decode_u32(20),h.decode_u32(42)]
+		if U32 in vals and not extend_sizes(src.get_buffer(extra_len),vals):
+			return report.fail("Некорректные размеры ZIP64 · "+name)
+		var expanded:int=vals[0]
+		var packed:int=vals[1]
+		var pos:int=vals[2]
+		if pos<0 or pos>offset-30-n or packed<0 or packed>offset-pos or expanded<0 or expanded>128*1024*1048576 or (method==0 and expanded!=packed):
+			return report.fail("Размеры файла выходят за границы ZIP · "+name)
+		src.seek(pos)
+		var local := src.get_buffer(30)
+		if local.size()!=30 or local.decode_u32(0)!=0x04034b50 or local.decode_u16(6)!=flags or local.decode_u16(8)!=method or local.decode_u16(26)!=n or src.get_buffer(n)!=raw:
+			return report.fail("Заголовки ZIP не совпадают · "+name)
+		var start := pos+30+n+local.decode_u16(28)
+		if start>offset-packed: return report.fail("Неполный файл ZIP · "+name)
+		if not flags&8 and (local.decode_u32(14)!=h.decode_u32(16) or local.decode_u32(18) not in [packed,U32] or local.decode_u32(22) not in [expanded,U32]):
+			return report.fail("Разные размеры или CRC в ZIP · "+name)
+		regions.append([pos,start+packed])
+		entries[name]={"start":start,"bytes":packed,"size":expanded,"method":method,"crc":h.decode_u32(16)}
+		names.append(name)
+		src.seek(next)
+	if src.get_position()!=limit: return report.fail("Неверная граница каталога ZIP.")
+	regions.sort_custom(func(a,b): return a[0]<b[0])
+	var last := 0
+	for region in regions:
+		if region[0]<last: return report.fail("Записи ZIP пересекаются.")
+		last=region[1]
+	return true
+
+static func extend_sizes(extra:PackedByteArray, values:Array) -> bool:
+	var p := 0
+	while p+4<=extra.size():
+		var tag := extra.decode_u16(p)
+		var end := p+4+extra.decode_u16(p+2)
+		if end>extra.size(): return false
+		p+=4
+		if tag==1:
+			for i in 3:
+				if values[i]!=U32: continue
+				if p+8>end: return false
+				values[i]=extra.decode_u64(p)
+				p+=8
+			return true
+		p=end
+	return false
+
+func read(name:String, cap:int) -> PackedByteArray:
+	var empty := PackedByteArray()
+	if not entries.has(name): return empty
+	var entry:Dictionary=entries[name]
+	if entry.size>mini(cap,job.budget) or entry.bytes>job.budget*2 or (entry.size>16*1048576 and entry.size>entry.bytes*500):
+		report.fail("Слишком большой объём данных или степень сжатия · "+name)
+		return empty
+	var f := FileAccess.open(path,FileAccess.READ)
+	if not f:
+		report.fail("Архив недоступен.")
+		return empty
+	f.seek(entry.start)
+	# ZIP contains raw deflate. Wrap it in a gzip header and the directory's
+	# CRC32/ISIZE so zlib checks the stream without a second full-size copy.
+	var stream := StreamPeerGZIP.new()
+	if stream.start_decompression(false,256*1024)!=OK or stream.put_data(PackedByteArray([31,139,8,0,0,0,0,0,0,255]))!=OK:
+		report.fail("Не удалось запустить распаковку.")
+		return empty
+	var out := PackedByteArray()
+	var remaining:int=entry.bytes
+	while true:
+		if job.cancelled():
+			report.fail("Импорт отменён.")
+			return empty
+		var n := mini(CHUNK,remaining)
+		var input := f.get_buffer(n) if n>0 else PackedByteArray()
+		if input.size()!=n:
+			report.fail("Обрыв записи · "+name)
+			return empty
+		remaining-=n
+		if entry.method==0:
+			# Stored files become raw DEFLATE blocks so they get the same CRC check.
+			var header := PackedByteArray([int(remaining==0),0,0,0,0])
+			header.encode_u16(1,n)
+			header.encode_u16(3,n^65535)
+			header.append_array(input)
+			input=header
+		if remaining==0:
+			var trailer := PackedByteArray()
+			trailer.resize(9)
+			trailer.encode_u32(0,entry.crc)
+			trailer.encode_u32(4,entry.size)
+			input.append_array(trailer) # Last byte must remain unread at stream end.
+		var used := 0
+		while used<input.size():
+			var ret := stream.put_partial_data(input.slice(used))
+			var avail := stream.get_available_bytes()
+			if ret[0]!=OK or (not ret[1] and not avail) or avail>entry.size-out.size():
+				report.fail("Повреждены данные, CRC или размер · "+name)
+				return empty
+			used+=ret[1]
+			if avail: out.append_array(stream.get_data(avail)[1])
+			if remaining==0 and used==input.size()-1 and out.size()==entry.size: return out
+			if job.cancelled():
+				report.fail("Импорт отменён.")
+				return empty
+		if remaining==0:
+			report.fail("Незавершённый поток ZIP · "+name)
+			return empty
+	return empty

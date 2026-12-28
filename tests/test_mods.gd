@@ -18,6 +18,7 @@ func _init() -> void:
 
 func run() -> void:
 	var dir := OS.get_cmdline_user_args()[0]
+	await test_import_pipeline(dir)
 	var store := Store.new(dir.path_join("mods"))
 	for file in ["broken.glb","url.glb","loop.glb","bad_id.zip","oversize.zip","bad_dep.zip","bad_manifest.zip","missing_model.zip","traversal.zip","invalid.zip","duplicate.zip","foreign.zip"]:
 		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,file+" should fail")
@@ -166,3 +167,28 @@ func test_restore(app, dir:String) -> void:
 	tap_button(ui,"leave")
 	expect(ui.screen=="home" and restored.driver==null and restored.settings.car==car_id,"restored drive returns to garage")
 	restored.free()
+
+func test_import_pipeline(dir:String) -> void:
+	var store:=Store.new(dir.path_join("inbox"))
+	var job:=Store.Job.new()
+	expect(not job.fits_disk(job.RESERVE+10,11) and job.fits_disk(job.RESERVE+10,10),"disk reserve")
+	for file in ["link.zip","ambiguous.zip"]:
+		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,"reject "+file)
+	var diagnostics:=Store.Report.new()
+	var zip:=Store.Pack.Archive.new()
+	var file:=dir.path_join("payload.zip")
+	expect(zip.open(file,FileAccess.open(file,FileAccess.READ),job,diagnostics),"ZIP index")
+	var data=zip.read("extra/large.bin",1024*1024)
+	expect(data.size()==524288 and data[524287]==255,"stream across DEFLATE blocks")
+	expect(zip.read("extra/large.bin",100).is_empty() and diagnostics.error,"entry budget")
+	var id:=await store.install_async(dir.path_join("wrapper.zip"),"car",self)
+	expect(id.begins_with("glb_car_"),"stored ZIP64 entry and comment "+store.last_report.describe())
+	expect(store.install(dir.path_join("nested.zip"),"car")=="nested","nested manifest")
+	store.scan()
+	expect(store.catalog.size()==2 and store.issues.is_empty(),"nested ZIP survives scan")
+	var cancel:=func():
+		if store.job: store.job.cancel()
+	cancel.call_deferred()
+	expect(not await store.install_async(dir.path_join("mixed.zip"),"car",self),"cancel before commit")
+	expect(store.last_report.error.contains("отмен") and store.catalog.size()==2 and not FileAccess.file_exists(store.directory.path_join(".installing")),"cancel cleanup")
+	expect(await store.install_async(dir.path_join("mixed.zip"),"car",self)!="","retry after cancellation")

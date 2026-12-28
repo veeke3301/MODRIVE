@@ -1,7 +1,7 @@
 extends RefCounted
 const MAX_ELEMENTS := 3000000
 
-func convert(data: PackedByteArray, report, textures) -> Node3D:
+func decode(data: PackedByteArray, report, textures) -> Variant:
 	if not preflight(data,report,textures): return null
 	var doc := GLTFDocument.new()
 	var state := GLTFState.new()
@@ -9,7 +9,14 @@ func convert(data: PackedByteArray, report, textures) -> Node3D:
 	if doc.append_from_buffer(data,"",state) != OK:
 		report.fail("Не удалось прочитать геометрию GLB.")
 		return null
-	var raw := doc.generate_scene(state)
+	return [doc,state]
+
+func convert(data: PackedByteArray, report, textures) -> Node3D:
+	return scene(decode(data,report,textures),report)
+
+func scene(decoded,report) -> Node3D:
+	if not decoded: return null
+	var raw:Node = decoded[0].generate_scene(decoded[1])
 	if raw == null:
 		report.fail("В GLB нет сцены.")
 		return null

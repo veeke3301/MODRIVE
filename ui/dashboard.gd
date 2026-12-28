@@ -77,7 +77,7 @@ func _process(dt:float) -> void:
 	if app.settings.fps and Engine.get_frames_drawn()%15==0:
 		last_fps = int(Engine.get_frames_per_second())
 		queue_redraw()
-	if screen=="drive": queue_redraw()
+	if screen=="drive" or app.busy: queue_redraw()
 
 func pressed(id:String) -> bool:
 	for touch in touches.values():
@@ -108,7 +108,11 @@ func drag(index:int,pos:Vector2) -> void:
 	t.prev = pos
 
 func _input(e:InputEvent) -> void:
-	if not app or app.busy or app.picker.visible: return
+	if not app or app.picker.visible: return
+	if app.busy:
+		if e is InputEventScreenTouch or (e is InputEventMouseButton and e.button_index==MOUSE_BUTTON_LEFT):
+			if e.pressed and find_button(e.position)=="cancel_import": app.cancel_import()
+		return
 	if e is InputEventMouseButton and e.button_index==MOUSE_BUTTON_LEFT:
 		pointer(-1,e.position,e.pressed)
 	elif e is InputEventScreenTouch:
@@ -190,7 +194,24 @@ func _draw() -> void:
 		draw_multiline_string(Text,r.position+Vector2(33,34),message,HORIZONTAL_ALIGNMENT_LEFT,w-55,19,3,WHITE,TextServer.BREAK_MANDATORY|TextServer.BREAK_WORD_BOUND|TextServer.BREAK_ADAPTIVE)
 	if app.busy:
 		draw_rect(Rect2(Vector2.ZERO,size),Color(0.01,0.02,0.03,0.78))
-		middle(Rect2(0,size.y*0.5-40,size.x,80),"Проверяем содержимое…",30)
+		hitboxes.clear()
+		var state:Array = app.store.job.snapshot() if app.store.job else ["Подготовка",0,false,false]
+		var center:=size*0.5
+		var place:=center-Vector2(308,142)
+		box(Rect2(place,Vector2(616,284)),Color("111820"),24,STROKE)
+		var sequence:="%d / %d" % [app.import_total-app.import_queue.size(),app.import_total]
+		label(place.x+32,place.y+45,"ИМПОРТ   ·   "+sequence,17,MUTED)
+		label(place.x+32,place.y+94,"Отмена…" if state[2] else state[0],26,WHITE,Bold,460)
+		if state[1]>=0: label(place.x+476,place.y+94,str(state[1])+"%",25,ORANGE,Bold,108,HORIZONTAL_ALIGNMENT_RIGHT)
+		var bar:=Rect2(place+Vector2(32,125),Vector2(552,8))
+		box(bar,Color("26343f"),4)
+		if state[1]<0:
+			bar.position.x+=400.0*fmod(Time.get_ticks_msec()/1400.0,1.0)
+			bar.size.x=152
+		else: bar.size.x*=state[1]/100.0
+		if bar.size.x>1: box(bar,ORANGE,4)
+		if not state[2] and not state[3]:
+			button("cancel_import",Rect2(place+Vector2(32,171),Vector2(552,77)),"Отменить импорт")
 
 func home() -> void:
 	var x := left_margin
@@ -258,15 +279,15 @@ func panel() -> void:
 			label(x,y+482,"Рендерер",17,MUTED)
 			label(x,y+521,RenderingServer.get_current_rendering_method().to_upper()+"   /   "+RenderingServer.get_video_adapter_name(),18,WHITE,Text,w)
 		"import":
-			label(x,y+39,"Пакет MODRIVE",23)
-			label(x,y+80,"ZIP с mod.json в корне. Тип берётся из манифеста.",20,MUTED,Text,w)
+			label(x,y+39,"Автоматический импорт",23)
+			label(x,y+80,"ZIP с машиной, пакет MODRIVE или отдельная модель.",20,MUTED,Text,w)
 			label(x,y+158,"Отдельный файл GLB",23)
 			label(x,y+198,"Выберите назначение 3D-модели перед импортом.",20,MUTED,Text,w)
 			for i in 3:
 				var k:String = ["car","map","interior"][i]
 				button("type:"+k,Rect2(x+(w+9)*i/3,y+230,(w-18)/3,64),KIND[k],kind==k,"",19)
-			label(x,y+359,"До 64 МиБ  ·  Статическая модель  ·  PNG или JPEG",19,WHITE,Text,w)
-			label(x,y+404,"Форматы JBeam, DAE и KN5 требуют конвертации.",19,MUTED,Text,w)
+			label(x,y+359,"Размер зависит от памяти и свободного места.",19,WHITE,Text,w)
+			label(x,y+404,"GLB и ZIP · выберите один или несколько файлов.",19,MUTED,Text,w)
 			button("open",Rect2(x,y+480,w,82),"Выбрать файл",true,"plus",23)
 		_:
 			var selection := "map" if screen=="maps" else ("interior" if interior_tab else "car")
@@ -278,7 +299,7 @@ func panel() -> void:
 				label(x,y+36,("Установлено модов" if screen=="mods" else "Доступно карт")+"  ·  "+str(ids.size()),21,MUTED)
 			if not ids:
 				label(x,y+168,"Модов пока нет",27)
-				label(x,y+213,"Добавьте GLB или ZIP с устройства.",20,MUTED,Text,w)
+				label(x,y+213,"Выберите архив или модель с устройства.",20,MUTED,Text,w)
 			var limit := 4
 			page = clampi(page,0,maxi(0,ceili(float(ids.size())/limit)-1))
 			for i in mini(limit,ids.size()-page*limit):
