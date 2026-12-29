@@ -2,7 +2,7 @@ extends RefCounted
 const Level=preload("res://mods/beam_level.gd")
 const World=preload("res://mods/level_world.gd")
 const Storage=preload("res://mods/storage.gd")
-const Discovery=preload("res://mods/discovery.gd")
+const Bundle=preload("res://mods/archive_bundle.gd")
 const Placement=preload("res://mods/placement.gd")
 const Job = preload("res://mods/import_job.gd")
 const Report = preload("res://mods/mod_diagnostics.gd")
@@ -29,6 +29,7 @@ var job
 var worker:Thread
 var staging:=[]
 var reviewed:={}
+var review:Bundle
 
 func cleanup() -> void:
 	for filename in [".installing",".converting",".dae-working","labels.cfg.tmp",".terrain-working"]:
@@ -39,6 +40,7 @@ func cleanup() -> void:
 func shutdown() -> void:
 	if job: job.cancel()
 	if worker and worker.is_started(): worker.wait_to_finish()
+	if review: review.release()
 	cleanup()
 	discard()
 
@@ -291,34 +293,36 @@ func existing(item:Dictionary) -> String:
 			return id
 	return ""
 
-func inspect_file(source:String,copy:String,task,report) -> Array:
-	if not task.copy(source,copy,report): return []
-	task.step("Ищем модели и комплектации",46)
-	var found:=Discovery.new().scan(copy,source.uri_decode().get_file(),task,report)
+func inspect_file(source:String,bundle:Bundle) -> Array:
+	var found:=bundle.inspect(source)
 	for item in found:
 		item.choice["format"]=item.ext
 		item.choice["cover"]=item.cover
 		item.duplicate=existing(item)!=""
 		item.selected=not item.duplicate
-	task.step("Каталог готов",100)
+	bundle.task.step("Каталог готов",100)
 	return found
 
 func inspect(source:String,tree:SceneTree) -> Array:
 	if job: return []
-	var copy:=directory.path_join(".review-"+str(staging.size()))
-	staging.append(copy)
 	job=Job.new(maximum)
 	last_report=Report.new()
 	worker=Thread.new()
 	var result:=[]
-	if worker.start(inspect_file.bind(source,copy,job,last_report))==OK:
+	review=Bundle.new(directory,job,last_report)
+	if worker.start(inspect_file.bind(source,review))==OK:
 		while worker.is_alive(): await tree.process_frame
 		result=worker.wait_to_finish()
 	else: last_report.fail("Не удалось запустить просмотр архива.")
 	if job.cancelled():
 		last_report.fail("Поиск отменён.")
 		result=[]
-	if result: reviewed[copy]=job.fingerprint
+	for item in result:
+		if reviewed.has(item.source): continue
+		staging.append(item.source)
+		reviewed[item.source]=item.sha
+	review.release(reviewed)
+	review=null
 	worker=null
 	job=null
 	return result

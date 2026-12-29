@@ -20,7 +20,7 @@ static func safe_name(s:String) -> bool:
 		if part in ["",".",".."] or part.ends_with(" ") or part.ends_with("."): return false
 	return true
 
-func open(file:String, src:FileAccess, task, diagnostics) -> bool:
+func open(file:String, src:FileAccess, task, diagnostics, file_limit:=MAX_FILES) -> bool:
 	path=file
 	job=task
 	report=diagnostics
@@ -53,6 +53,8 @@ func open(file:String, src:FileAccess, task, diagnostics) -> bool:
 			size=z64.decode_u64(40)
 			offset=z64.decode_u64(48)
 			limit=index
+	if count>file_limit and file_limit<MAX_FILES:
+		return report.fail("Превышен общий лимит записей вложенных ZIP.")
 	if count<1 or count>MAX_FILES or size<46*count or size>32*1048576 or offset<0 or offset!=limit-size:
 		return report.fail("Повреждён или слишком велик каталог ZIP (до 32 768 записей).")
 	src.seek(offset)
@@ -129,7 +131,7 @@ static func extend_sizes(extra:PackedByteArray, values:Array) -> bool:
 		p=end
 	return false
 
-func read(name:String, cap:int, sink:FileAccess=null) -> PackedByteArray:
+func read(name:String, cap:int, sink:FileAccess=null, digest:HashingContext=null) -> PackedByteArray:
 	var empty := PackedByteArray()
 	if not entries.has(name): return empty
 	var entry:Dictionary=entries[name]
@@ -211,7 +213,7 @@ func read(name:String, cap:int, sink:FileAccess=null) -> PackedByteArray:
 					return empty
 				written+=avail
 				if sink:
-					if not sink.store_buffer(decoded[1]):
+					if not sink.store_buffer(decoded[1]) or (digest and digest.update(decoded[1])!=OK):
 						report.fail("Не удалось записать временную модель.")
 						return empty
 					if written/(8*1048576)!=(written-avail)/(8*1048576):

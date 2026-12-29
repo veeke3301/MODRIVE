@@ -6,6 +6,8 @@ const LIMIT:=128
 var zip
 var lookup:={}
 var items:=[]
+var nested:Array[String]=[]
+var checksum:String
 var title:String
 var path:String
 var task
@@ -73,10 +75,11 @@ func add(name:String,kind:String,ext:String,choice:Dictionary,photo:="",id:="") 
 	var clean:=text(name,title)
 	choice["title"]=clean
 	items.append({"source":path,"title":clean,"kind":kind,"ext":ext,"choice":choice,
-		"id":id,"cover":photo,"sha":task.fingerprint,"bytes":FileAccess.get_size(path),
+		"id":id,"cover":photo,"sha":checksum,"bytes":FileAccess.get_size(path),
 		"selected":true,"duplicate":false,"image":null,"tried":false,"locked":id!="" or ext=="level"})
 
-func scan(file:String,label:String,job,diag) -> Array:
+func scan(file:String,label:String,job,diag,sha:="",file_limit:=Archive.MAX_FILES) -> Array:
+	checksum=sha if sha else job.fingerprint
 	task=job
 	report=diag
 	path=file
@@ -95,10 +98,10 @@ func scan(file:String,label:String,job,diag) -> Array:
 		add(title,detect_glb(f) if ext=="glb" else guess(title),ext,{})
 	else:
 		zip=Archive.new()
-		if not zip.open(path,f,task,report): return []
+		if not zip.open(path,f,task,report,file_limit): return []
 		index_archive()
 	if task.cancelled() or report.error: return []
-	if not items:
+	if not items and not nested:
 		report.foreign(zip.names if zip else [])
 		return []
 	for item in items:
@@ -141,6 +144,9 @@ func index_archive() -> void:
 		var file:String=lookup[low]
 		var ext:String=low.get_extension()
 		var base:String=low.get_file()
+		if ext=="zip":
+			nested.append(file)
+			continue
 		if ext not in ["ter","dae","kn5","pc","glb","ini","json","jpg","png","dds","jpeg"]: continue
 		var full:String="/"+low
 		var folder:=""
