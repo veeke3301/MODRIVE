@@ -28,7 +28,7 @@ var worker:Thread
 var staging:=[]
 
 func cleanup() -> void:
-	for filename in [".installing",".converting",".dae-working","labels.cfg.tmp"]:
+	for filename in [".installing",".converting",".dae-working","labels.cfg.tmp",".terrain-working"]:
 		var temporary:=directory.path_join(filename)
 		if FileAccess.file_exists(temporary):
 			DirAccess.remove_absolute(temporary)
@@ -174,6 +174,9 @@ func prepare(source:String, kind:String, task, choice:={}, replace:="", preview:
 	var pack:=Pack.new()
 	if not pack.open(pending,kind,report,source.uri_decode().get_file(),task,replace,choice): return result
 	var m:=pack.manifest
+	if pack.choice.get("level",false):
+		report.fail("Карта BeamNG.drive · "+m.name+". Найден уровень, но сборка сцены TER и дорог ещё не завершена.")
+		return result
 	if replace and (not catalog.has(replace) or replace!=m.id or catalog[replace].type!=m.type):
 		report.fail("Для обновления выберите ту же категорию и идентификатор пакета.")
 		return result
@@ -310,7 +313,7 @@ func preview_plan(item:Dictionary,task) -> Dictionary:
 					var factor:=minf(1,448.0/maxi(dim.x,dim.y))
 					if factor<1: image.resize(maxi(1,int(dim.x*factor)),maxi(1,int(dim.y*factor)))
 					return {"image":image}
-	if item.kind=="library": return {}
+	if item.kind=="library" or item.ext=="level": return {}
 	return prepare(item.source,item.kind,task,item.choice,"",true)
 
 func preview(item:Dictionary,tree:SceneTree) -> Variant:

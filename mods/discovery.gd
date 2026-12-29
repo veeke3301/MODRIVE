@@ -74,7 +74,7 @@ func add(name:String,kind:String,ext:String,choice:Dictionary,photo:="",id:="") 
 	choice["title"]=clean
 	items.append({"source":path,"title":clean,"kind":kind,"ext":ext,"choice":choice,
 		"id":id,"cover":photo,"sha":task.fingerprint,"bytes":FileAccess.get_size(path),
-		"selected":true,"duplicate":false,"image":null,"tried":false,"locked":id!=""})
+		"selected":true,"duplicate":false,"image":null,"tried":false,"locked":id!="" or ext=="level"})
 
 func scan(file:String,label:String,job,diag) -> Array:
 	task=job
@@ -141,7 +141,7 @@ func index_archive() -> void:
 		var file:String=lookup[low]
 		var ext:String=low.get_extension()
 		var base:String=low.get_file()
-		if ext not in ["dae","kn5","pc","glb","ini","json","jpg","png","dds","jpeg"]: continue
+		if ext not in ["ter","dae","kn5","pc","glb","ini","json","jpg","png","dds","jpeg"]: continue
 		var full:String="/"+low
 		var folder:=""
 		for marker in ["/vehicles/","/content/cars/","/levels/","/content/tracks/"]:
@@ -150,13 +150,14 @@ func index_archive() -> void:
 			var end:=full.find("/",i+marker.length())
 			if end>0: folder=low.left(end)
 			break
+		if folder and "/levels/" in full:
+			if ext=="ter" or base in ["info.json","items.level.json","main.level.json"] or ext=="dae":
+				maps[folder]=true
+			if ext!="glb": continue
 		if ext=="glb":
 			add(file.get_file().get_basename() if title=="Модель" or lookup.size()>1 else title,guess(file),"glb",{"model":file},cover(low.trim_suffix(base),base.get_basename()))
 		elif ext in ["dae","pc"]:
 			if "/vehicles/common/" in full: continue
-			if "/levels/" in full:
-				if ext=="dae": maps[folder]=true
-				continue
 			if not beam.has(folder): beam[folder]={"pcs":[],"dae":false}
 			if ext=="dae": beam[folder].dae=true
 			else: beam[folder].pcs.append(file)
@@ -173,7 +174,12 @@ func index_archive() -> void:
 		report.fail("Слишком много папок моделей.")
 		return
 	for folder in maps:
-		add(folder.trim_suffix("/").get_file(),"map","dae",{"folder":folder},cover(folder,"preview"))
+		var meta:=metadata(folder+"info.json")
+		var photo:=cover(folder,"preview")
+		if meta.get("previews") is Array and meta.previews.size() and meta.previews[0] is String:
+			photo=lookup.get(folder+meta.previews[0].to_lower(),photo)
+		var level_name:=text(meta.get("title",meta.get("name")),folder.trim_suffix("/").get_file())
+		add(level_name,"map","level",{"folder":folder,"level":true},photo)
 	for folder in beam:
 		if not beam[folder].dae: continue
 		var info:=metadata(folder+"info.json")

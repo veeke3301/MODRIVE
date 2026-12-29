@@ -200,7 +200,7 @@ func read(name:String, cap:int, sink:FileAccess=null) -> PackedByteArray:
 						if not dir or not job.fits_disk(dir.get_space_left(),entry.size-written):
 							report.fail("Недостаточно места для распаковки DAE.")
 							return empty
-						job.step("Распаковка DAE",50+int(10*written/maxi(1,entry.size)))
+						job.step("Распаковка рельефа" if name.to_lower().ends_with(".ter") else "Распаковка DAE",50+int(10*written/maxi(1,entry.size)))
 				else: out.append_array(decoded[1])
 				if out.size()>=12 and out.size()-avail<12 and name.get_extension().to_lower()=="glb":
 					if out.decode_u32(0)!=0x46546c67 or out.decode_u32(4)!=2 or out.decode_u32(8)!=entry.size:

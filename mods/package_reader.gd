@@ -81,6 +81,26 @@ func open(file:String, kind:String, diagnostics, label:="", task=null, known_id:
 						names.append(relative)
 						lookup[relative.to_lower()]=relative
 			return validate(report)
+		if not choice and not manifests:
+			var folders:={}
+			for name in names:
+				var low:="/"+name.to_lower()
+				var marker:=low.find("/levels/")
+				if marker<0: continue
+				var end:=low.find("/",marker+8)
+				if end>0 and (low.ends_with(".ter") or low.get_file() in ["info.json","items.level.json","main.level.json"]):
+					folders[low.substr(1,end)]=true
+			if folders.size()>1: return report.fail("В архиве несколько карт. Выберите нужные уровни.")
+			if folders:
+				choice={"folder":folders.keys()[0],"level":true,"format":"level"}
+				filter_selection()
+		if choice.get("level",false):
+			if not names or not "/levels/" in ("/"+choice.folder): return report.fail("Не найден каталог уровня BeamNG.drive.")
+			if not known_id and not job.fingerprint: job.fingerprint=FileAccess.get_sha256(file)
+			var key:=known_id if known_id else identity("level","map",job.fingerprint,choice)
+			var level_name:String=choice.get("title",choice.folder.trim_suffix("/").get_file())
+			manifest={"schema":1,"id":key,"type":"map","version":"1.0","name":level_name,"dependencies":[]}
+			return valid_id(key)
 		if manifests.size()>1: return report.fail("Найдено несколько mod.json. Выберите один пакет.")
 	elif magic==0x46546c67:
 		names.append("model.glb")
