@@ -299,3 +299,33 @@ def topology(mode, indices=None):
     dict(name='hub',mesh=0,translation=[.5,0,-1]),
     dict(name='Cockpit',children=[4]),dict(name='seat',mesh=0,translation=[0,0,1])]))
 (OUT/'explicit_triangles.glb').write_bytes(topology(4,[0,1,2]))
+
+# Distances in metres. Only the test process generates these environments.
+def composite(pieces, paints):
+    materials=[dict(name=key,pbrMetallicRoughness=dict(baseColorFactor=[*rgb,1],metallicFactor=0,roughnessFactor=.8))
+               for key,rgb in paints.items()]
+    meshes=[dict(primitives=[dict(attributes={'POSITION':0},indices=1,material=i)]) for i in range(len(paints))]
+    nodes=[dict(name=name,mesh=list(paints).index(mat),translation=xyz,scale=scale) for name,mat,xyz,scale in pieces]
+    return glb(.5,1,.5,materials=materials,meshes=meshes,nodes=nodes,scenes=[{'nodes':list(range(len(nodes)))}])
+
+sand={'Sand':[.73,.45,.22],'Asphalt':[.11,.12,.13],'Stripe':[1,.81,.43],'Rock':[.44,.22,.11]}
+parts=[('Basin','Sand',[0,108,0],[6000,2,20000])]
+for i in range(100):
+    parts.append(('Highway_%d'%i,'Asphalt',[125,110,9900-i*200],[18,.5,200]))
+    parts.append(('Mesa_%d'%i,'Rock',[65 if i%2 else 183,110,9930-i*200],[45,10+i%13,135]))
+    for x in (117.2,132.8):
+        parts.append(('Edge','Stripe',[x,110.5,9900-i*200],[.12,.025,200]))
+    for j in range(6):
+        parts.append(('Line','Stripe',[125,110.5,9980-i*200-32*j],[.15,.02,12]))
+desert=composite(parts,sand)
+(OUT/'desert_highway.glb').write_bytes(desert)
+mod('desert','map',{'scene.glb':desert})
+mod('sky','map',{'scene.glb':glb(20,.1,80)},scale=2,spawn=[0,4999,10])
+cabin=composite([('Dashboard','Trim',[10,3.8,20],[1.75,.32,.38]),
+                 ('Floor','Seat',[10,3,20.8],[1.8,.07,2.1]),
+                 ('SteeringWheel','Seat',[9.63,3.97,20.3],[.33,.23,.09]),
+                 ('Seat','Trim',[9.62,3.2,21.4],[.57,.96,.2]),
+                 ('Pillar_L','Seat',[9.18,3.92,20.1],[.08,.83,.08]),
+                 ('Pillar_R','Seat',[10.82,3.92,20.1],[.08,.83,.08])],
+                 {'Seat':[.04,.05,.06],'Trim':[.08,.15,.23]})
+mod('cockpit','interior',{'scene.glb':cabin})

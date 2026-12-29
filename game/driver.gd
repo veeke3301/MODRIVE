@@ -10,6 +10,8 @@ var steer_angle := 0.0
 var speed := 0.0
 var brake := false
 var camera_mode := 0
+var fall_limit:=-35.0
+var outer_near:=.12
 var engine:AudioStreamPlayer
 var stopped := false:
 	set(value):
@@ -33,6 +35,9 @@ func setup(car: Node3D, cam: Camera3D, spawn:Transform3D, cabin:Node3D=null) -> 
 	if interior: add_child(interior)
 	extent = car.get_meta("extent",extent)
 	camera = cam
+	outer_near=cam.near
+	if car.has_meta("standalone_cabin"): camera_mode=2
+	fall_limit=spawn.origin.y-35.0
 	spawn_pose = spawn
 	var hull := CollisionShape3D.new()
 	var box := BoxShape3D.new()
@@ -87,12 +92,13 @@ func _physics_process(dt:float) -> void:
 		if absf(normal.y)<0.55:
 			speed *= 1.0-0.8*absf(basis.z.dot(normal))
 	if model is Coupe: model.animate_motion(steer_angle,speed*dt)
-	if position.y<spawn_pose.origin.y-35.0: reset()
+	if position.y<fall_limit: reset()
 	update_camera(dt)
 
 func update_camera(delta:float, snap:=false) -> void:
 	camera.h_offset = 0
 	var cockpit := camera_mode==2
+	camera.near=minf(outer_near,.025) if cockpit else outer_near
 	if interior:
 		interior.visible = cockpit
 		model.visible = not cockpit
@@ -106,7 +112,8 @@ func update_camera(delta:float, snap:=false) -> void:
 		focus += Vector3.UP*(extent.y*0.39)-follow.z*3.1
 	elif cockpit:
 		var seat:=Vector3(-extent.x*0.19,extent.y*0.82,0.08)
-		if not interior and model.has_meta("driver_position"): seat=model.get_meta("driver_position")
+		if interior and interior.has_meta("driver_position"): seat=interior.get_meta("driver_position")
+		elif model.has_meta("driver_position"): seat=model.get_meta("driver_position")
 		eye += basis*seat
 		focus = eye-basis.z*8.0-Vector3.UP*0.4
 	else:

@@ -1,4 +1,5 @@
 extends RefCounted
+const Placement=preload("res://mods/placement.gd")
 const Job = preload("res://mods/import_job.gd")
 const Report = preload("res://mods/mod_diagnostics.gd")
 const Pack = preload("res://mods/package_reader.gd")
@@ -64,6 +65,21 @@ func get_pack(m:Dictionary, report) -> RefCounted:
 	if not pack.open(path_of(m),m.type,report,m.name,null,m.id) or pack.manifest.id!=m.id or pack.manifest.type!=m.type: return null
 	return pack
 
+func adjustment(id:String) -> Array:
+	return Placement.clean(labels.get_value("align",id,Placement.DEFAULT))
+
+func set_adjustment(id:String, values:Array) -> bool:
+	if not catalog.has(id): return false
+	var old:=adjustment(id)
+	labels.set_value("align",id,Placement.clean(values))
+	var check:=load_mod(id)
+	var valid:=check!=null
+	if check: check.free()
+	if not valid or labels.save(directory.path_join("labels.cfg"))!=OK:
+		labels.set_value("align",id,old)
+		return false
+	return true
+
 func load_mod(id:String) -> Node3D:
 	last_report = Report.new()
 	var reason := status(id)
@@ -102,17 +118,18 @@ func instantiate(pack, report, prepared:Dictionary={}) -> Node3D:
 		root.free()
 		return null
 	var ready:Node3D
-	if m.type=="car":
-		ready=loaders.car.prepare(root,m,report,not pack.native and not pack.models.is_empty())
+	var change:=adjustment(m.id)
+	if m.type=="map":
+		ready=loaders.map.prepare(root,m,report,change,pack.job.budget)
 	else:
-		ready=loaders[m.type].prepare(root,m,report)
+		ready=loaders[m.type].prepare(root,m,report,not pack.native and not pack.models.is_empty(),change)
 	if ready and m.type=="car" and pack.zip:
 		var eye=pack.driver_position()
 		if pack.native and m.model.get_extension().to_lower()=="dae" and root.has_meta("beam_eyes"):
 			eye=root.get_meta("beam_eyes")
 		if eye is Vector3:
 			var size:Vector3=ready.get_meta("extent")
-			var position:Vector3=eye+root.position
+			var position:Vector3=root.transform*eye
 			if absf(position.x)<=size.x*0.5 and absf(position.z)<=size.z*0.5 and position.y>=0.0 and position.y<=size.y:
 				ready.set_meta("driver_position",position)
 				ready.set_meta("integrated_cabin",true)

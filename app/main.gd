@@ -59,7 +59,7 @@ func save() -> void:
 func normalize() -> void:
 	for key in DEFAULTS:
 		var id:String = settings[key]
-		if id!=DEFAULTS[key] and (store.status(id) or store.catalog[id].type!=key):
+		if id!=DEFAULTS[key] and (store.status(id) or (store.catalog[id].type!=key and not (key=="car" and store.catalog[id].type=="interior"))):
 			settings[key] = DEFAULTS[key]
 
 func title(id:String) -> String:
@@ -218,7 +218,7 @@ func play() -> void:
 		ui.note(store.last_report.describe())
 		return
 	var cabin:Node3D
-	if settings.interior!="builtin_none":
+	if settings.interior!="builtin_none" and not car.has_meta("standalone_cabin"):
 		cabin=store.load_mod(settings.interior)
 		if not cabin:
 			road.free()
@@ -235,6 +235,7 @@ func play() -> void:
 	driver=Driver.new()
 	stage.add_child(driver)
 	driver.setup(car,stage.camera,road.get_meta("spawn"),cabin)
+	if road.has_meta("floor_limit"): driver.fall_limit=road.get_meta("floor_limit")
 	ui.show_screen("drive")
 
 func pause_game(paused:bool) -> void:
