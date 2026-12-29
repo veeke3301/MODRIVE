@@ -2,6 +2,8 @@
 
 ## Этап 2 · 0.0.6 Alpha · 29 декабря 2026
 
+[Скачать 0.0.6 Alpha ARM64](https://github.com/veeke3301/MODRIVE/releases/download/v0.0.6-alpha/MODRIVE-0.0.6-alpha-arm64.apk) · опубликована из ac66cc2, 26 709 022 байта. SHA-256 `2dcd45c5b8926482c7273ed79909ac1b5ad0acc25cabe078c3fb59f2c30aa8d1`. В Actions 52534757836 успешны verify, device и alpha. Подписанная APK проверена на эмуляторе Android 15 x86_64 с трансляцией ARM64 и GLES, включая импорт тестовых файлов и заезд после перезапуска. Физический телефон, сетевое скачивание и реальные моды на Android не проверялись. После публикации повторно скачаны APK и SHA256SUMS из Releases, совпали SHA-256 и размер, пройдена CRC, проверены ABI и разрешения. Подпись одноразовая, отличается от 0.0.5. Перед удалением старой версии сохранить оригиналы ZIP отдельно.
+
 [Изменения от 33256b2 до ac66cc2](https://github.com/veeke3301/MODRIVE/compare/33256b2...ac66cc2) · [Android ARM64](https://github.com/veeke3301/MODRIVE/actions/runs/52534757836) · [Передача](HANDOFF.md).
 
 Локально проверены Godot 4.8 Standard, сборка индекса, установка, повторная загрузка и заезд на Bussage Open 0.4.3 и Magliaso Pura 2.8. Проверены реальные Kwairk Helly и Flieuwn Schoasp AWD. На Magliaso с Kwairk пройдено 42,11 м с контактом 210/210, пересечены две границы участков. В штатном прогоне 464 проверки без ошибок и два заезда. Реальные ZIP не добавлялись в проект. ПАЗ, Lexus, Priora, MAN TGS, Russian Province Town, Desert Highway и Felsted в этой сессии не проверены. Перенос результатов старых сборок недопустим.
