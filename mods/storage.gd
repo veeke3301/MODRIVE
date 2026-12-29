@@ -1,10 +1,15 @@
 extends RefCounted
 ## Only the application-owned copy and its exact, per-ID derivatives.
-const VARIANTS:=[".v6.glb",".v6-max.glb",".v6.glb.tmp",".v6-max.glb.tmp",".v5.glb",".v5-max.glb",".v5.glb.tmp",".v5-max.glb.tmp",".v4.glb",".v4-max.glb",".v4.glb.tmp",".v4-max.glb.tmp",".v2.glb",".v3.glb",".v3-max.glb",".v3.glb.tmp",".v3-max.glb.tmp",".preview.png",".terrain"]
+const CACHE_REVISION := 7
+const VARIANTS := [".v2.glb", ".preview.png", ".terrain"]
 
 static func related(base:String,id:String) -> Array:
 	var paths:=[]
 	for suffix in VARIANTS: paths.append(base.path_join(id+suffix))
+	for revision in range(3,CACHE_REVISION+1):
+		var prefix:=base.path_join(id+".v"+str(revision))
+		for extension in [".glb","-max.glb",".glb.tmp","-max.glb.tmp"]:
+			paths.append(prefix+extension)
 	return paths
 
 static func bytes(store,id:String) -> int:
