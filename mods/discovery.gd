@@ -12,17 +12,8 @@ var title:String
 var path:String
 var task
 var report
-var metadata_left:=8*1048576
-
-func metadata(key:String) -> Dictionary:
-	var file:String=lookup.get(key.to_lower(),"")
-	if not file: return {}
-	var size:int=zip.entries[file].size
-	if size>mini(262144,metadata_left): return {}
-	metadata_left-=size
-	var json:=JSON.new()
-	if json.parse(zip.read(file,262144).get_string_from_utf8().trim_prefix("\ufeff"))!=OK or not json.data is Dictionary: return {}
-	return json.data
+const Inventory=preload("res://mods/beam_inventory.gd")
+var inventory:=Inventory.new()
 
 func text(value, fallback:String) -> String:
 	if value is String and value.strip_edges():
@@ -74,9 +65,10 @@ func add(name:String,kind:String,ext:String,choice:Dictionary,photo:="",id:="") 
 		return
 	var clean:=text(name,title)
 	choice["title"]=clean
+	choice["format"]=ext
 	items.append({"source":path,"title":clean,"kind":kind,"ext":ext,"choice":choice,
 		"id":id,"cover":photo,"sha":checksum,"bytes":FileAccess.get_size(path),
-		"selected":true,"duplicate":false,"image":null,"tried":false,"locked":id!="" or ext=="level"})
+		"selected":kind!="model","duplicate":false,"image":null,"tried":false,"locked":id!="" or ext=="level"})
 
 func scan(file:String,label:String,job,diag,sha:="",file_limit:=Archive.MAX_FILES) -> Array:
 	checksum=sha if sha else job.fingerprint
@@ -95,7 +87,7 @@ func scan(file:String,label:String,job,diag,sha:="",file_limit:=Archive.MAX_FILE
 		if ext=="dae" and magic&255!=60 and magic!=0x3cbfbbef and label.get_extension().to_lower()!="dae":
 			report.foreign([label])
 			return []
-		add(title,detect_glb(f) if ext=="glb" else guess(title),ext,{})
+		add(title,detect_glb(f) if ext=="glb" else ("model" if ext=="dae" else guess(title)),ext,{})
 	else:
 		zip=Archive.new()
 		if not zip.open(path,f,task,report,file_limit): return []
@@ -115,108 +107,98 @@ func index_archive() -> void:
 	var manifests:=[]
 	for name in zip.names:
 		var low:String=name.to_lower()
-		if low.begins_with("__macosx/") or low.get_file().begins_with("._"): continue
+		if Inventory.ignored(low): continue
 		lookup[low]=name
-		if low.get_file()=="mod.json": manifests.append(name)
+		if low.get_file()=="mod.json" and "/mod_info/" not in ("/"+low): manifests.append(name)
+	inventory.setup(zip,lookup,task,report)
 	if lookup.has("mod.json"): manifests=[lookup["mod.json"]]
 	if manifests.size()>LIMIT:
 		report.fail("Слишком много манифестов в одном ZIP.")
 		return
-	var reserved:=[]
+	var reserved:={}
 	for file in manifests:
-		var m:=metadata(file)
+		var m:=inventory.metadata(file)
 		if not Pack.valid_id(m.get("id")) or m.get("type") not in ["car","interior","map","library"]:
 			report.fail("Проверьте "+file)
 			return
 		var folder:String=file.left(file.length()-file.get_file().length())
-		reserved.append(folder.to_lower())
+		reserved[folder.to_lower()]=true
 		var photo:=cover(folder,"")
 		if m.get("preview") is String: photo=lookup.get((folder+m.preview).to_lower(),photo)
 		add(text(m.get("name"),m.id),m.type,"mod",{"manifest":file},photo,m.id)
-		if not folder: return
-	var beam:={}
+	for low in lookup:
+		if low.ends_with(".zip"): nested.append(lookup[low])
+	if reserved.has(""): return
+	inventory.index(reserved)
+	if report.error or task.cancelled(): return
 	var ac:={}
-
-	var maps:={}
 	for low in lookup:
 		if task.cancelled() or report.error: return
-		if reserved.any(func(prefix): return low.begins_with(prefix)): continue
-		var file:String=lookup[low]
 		var ext:String=low.get_extension()
+		if ext not in ["glb","kn5"]: continue
+		if Inventory.owner(low,reserved)!=Inventory.NONE or inventory.world_asset(low): continue
+		var file:String=lookup[low]
 		var base:String=low.get_file()
-		if ext=="zip":
-			nested.append(file)
-			continue
-		if ext not in ["ter","dae","kn5","pc","glb","ini","json","jpg","png","dds","jpeg"]: continue
 		var full:String="/"+low
-		var folder:=""
-		for marker in ["/vehicles/","/content/cars/","/levels/","/content/tracks/"]:
-			var i:=full.find(marker)
-			if i<0: continue
-			var end:=full.find("/",i+marker.length())
-			if end>0: folder=low.left(end)
-			break
-		if folder and "/levels/" in full:
-			if ext=="ter" or base in ["info.json","items.level.json","main.level.json"] or ext=="dae":
-				maps[folder]=true
-			if ext!="glb": continue
+		if "/vehicles/common/" in full: continue
 		if ext=="glb":
-			add(file.get_file().get_basename() if title=="Модель" or lookup.size()>1 else title,guess(file),"glb",{"model":file},cover(low.trim_suffix(base),base.get_basename()))
-		elif ext in ["dae","pc"]:
-			if "/vehicles/common/" in full: continue
-			if not beam.has(folder): beam[folder]={"pcs":[],"dae":false}
-			if ext=="dae": beam[folder].dae=true
-			else: beam[folder].pcs.append(file)
-		elif ext=="kn5" and base not in ["collider.kn5","driver.kn5"] and "/content/driver/" not in full:
-			if "/levels/" in full: continue
+			var kind:="map" if "/levels/" in full or "/content/tracks/" in full else guess(file)
+			add(file.get_file().get_basename() if title=="Модель" or lookup.size()>1 else title,kind,"glb",{"model":file},cover(low.trim_suffix(base),base.get_basename()))
+		elif base not in ["collider.kn5","driver.kn5"] and "/content/driver/" not in full:
 			if "/content/tracks/" in full:
-				add(base.get_basename(),"map","kn5",{"model":file},cover(folder,"preview"))
+				add(base.get_basename(),"map","kn5",{"model":file},cover(Inventory.folder_of(low,"/content/tracks/"),"preview"))
 				continue
-			if not folder:
-				folder=low.trim_suffix(base)
-				if folder.ends_with("lods/"): folder=folder.trim_suffix("lods/")
+			var folder:=Inventory.folder_of(low,"/content/cars/")
+			if not folder: folder=Inventory.directory(low).trim_suffix("lods/")
 			ac[folder]=true
-	if beam.size()+ac.size()+maps.size()>LIMIT:
+	if inventory.vehicles.size()+ac.size()+inventory.maps.size()+inventory.loose.size()>LIMIT:
 		report.fail("Слишком много папок моделей.")
 		return
-	for folder in maps:
-		var meta:=metadata(folder+"info.json")
+	for folder in inventory.maps:
+		var meta:=inventory.metadata(folder+"info.json")
 		var photo:=cover(folder,"preview")
 		if meta.get("previews") is Array and meta.previews.size() and meta.previews[0] is String:
 			photo=lookup.get(folder+meta.previews[0].to_lower(),photo)
-		var level_name:=text(meta.get("title",meta.get("name")),folder.trim_suffix("/").get_file())
-		add(level_name,"map","level",{"folder":folder,"level":true},photo)
-	for folder in beam:
-		if not beam[folder].dae: continue
-		var info:=metadata(folder+"info.json")
+		var level_name:=text(meta.get("title",meta.get("name")),folder.trim_suffix("/").get_file() if folder else title)
+		add(level_name,"map","level",inventory.maps[folder],photo)
+	for folder in inventory.vehicles:
+		var group:Dictionary=inventory.vehicles[folder]
+		var info:Dictionary=group.info
 		var car:=text(info.get("Name",info.get("name")),folder.trim_suffix("/").get_file() if folder else title)
-		var configs:Array=beam[folder].pcs
+		var configs:Array=group.pcs
 		if configs.is_empty(): configs.append("")
 		# Reject before sorting stock variants or reading their metadata.
 		if configs.size()>LIMIT-items.size():
 			report.fail("В одном выборе допускается до %d позиций." % LIMIT)
 			return
-		# Preserve archive order except for readily recognisable stock variants.
-		var first:=[]
+		var preferred=info.get("default_pc",info.get("defaultConfig",""))
+		var default_pc:String=preferred.get_file().get_basename().to_lower() if preferred is String else ""
+		var stock:=[]
+		var factory:=[]
+		var rest:=[]
 		for pc in configs:
 			var code:String=pc.get_file().get_basename().to_lower()
-			if code in ["stock","standard","base"]: first.push_front(pc)
-			elif code.begins_with("stock "): first.append(pc)
-		for pc in first: configs.erase(pc)
-		configs=first+configs
-		for pc in configs:
+			if code in ["stock","standard","base"]: stock.push_front(pc)
+			elif code.begins_with("stock "): stock.append(pc)
+			elif code==default_pc: factory.append(pc)
+			else: rest.append(pc)
+		for pc in stock+factory+rest:
 			if report.error or task.cancelled(): return
 			var stem:String=pc.get_file().get_basename()
-			var spec:=metadata(folder+"info_"+stem+".json") if stem else {}
+			var pc_dir:String=Inventory.directory(pc) if pc else folder
+			var spec:=inventory.metadata(pc_dir+"info_"+stem+".json") if stem else {}
 			var name:=car
 			if configs.size()>1:
 				var desc:=text(spec.get("Configuration"),stem)
-				if pc in first and not desc.to_lower().contains(stem.to_lower()): desc=stem+" · "+desc
+				if pc in stock and not desc.to_lower().contains(stem.to_lower()): desc=stem+" · "+desc
 				name+=" · "+desc
-			add(name,"car" if folder else guess(name),"dae",{"folder":folder,"pc":pc},cover(folder,stem))
+			add(name,"car","dae",inventory.model_choice(folder,pc),cover(pc_dir,stem))
+	for folder in inventory.loose:
+		var label:String=folder.trim_suffix("/").get_file() if folder else title
+		add(label,"model","dae",inventory.model_choice(folder),cover(folder,""))
 	for folder in ac:
 		if report.error or task.cancelled(): return
-		var ui:=metadata(folder+"ui/ui_car.json")
+		var ui:=inventory.metadata(folder+"ui/ui_car.json")
 		var name:=text(ui.get("name"),folder.trim_suffix("/").get_file() if folder else title)
 		var skins:={}
 		for key in lookup:
@@ -230,5 +212,5 @@ func index_archive() -> void:
 			for skin in skins:
 				if report.error or task.cancelled(): return
 				var prefix:String=folder+"skins/"+skin+"/"
-				var detail:=metadata(prefix+"ui_skin.json")
+				var detail:=inventory.metadata(prefix+"ui_skin.json")
 				add(name+" · "+text(detail.get("skinname"),skin),"car","kn5",{"folder":folder,"skin":prefix},cover(prefix,"preview"))

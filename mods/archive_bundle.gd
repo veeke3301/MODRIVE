@@ -84,6 +84,7 @@ func visit(path:String,label:String,sha:String,depth:int,diag) -> void:
 		if digest and not task.cancelled():
 			visit(copy,name.get_file(),digest,depth+1,child)
 		if child.error: report.warn(name+" · "+child.error)
+		for warning in child.notes: report.warn(name.left(96)+" · "+warning.left(200))
 		# Free failed members, duplicates and pure distribution wrappers early.
 		if not items.any(func(item):return item.source==copy) and FileAccess.file_exists(copy):
 			DirAccess.remove_absolute(copy)

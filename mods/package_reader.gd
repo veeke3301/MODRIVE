@@ -1,6 +1,7 @@
 extends RefCounted
 const Archive = preload("res://mods/zip_stream.gd")
 const Job = preload("res://mods/import_job.gd")
+const Inventory = preload("res://mods/beam_inventory.gd")
 var zip
 var corsa:=preload("res://mods/corsa_package.gd").new()
 var path := ""
@@ -19,25 +20,59 @@ static func identity(ext:String,kind:String,sha:String,selection:Dictionary) -> 
 	return ext+"_"+kind+"_"+sha.left(20)+("_"+suffix if suffix else "")
 
 func filter_selection() -> void:
-	var prefix:String=choice.get("folder","")
+	if not choice.has("folder"): return
+	var prefix:String=choice.folder
 	var pc:String=choice.get("pc","")
+	var excluded:Dictionary=choice.get("exclude",{})
 	var filtered:Array[String]=[]
-	# A level may reference shared assets under the same archive wrapper.
-	# Do not mix the files of other levels or vehicles into the lookup.
 	var level:=bool(choice.get("level",false))
-	var marker:=("/"+prefix).find("/levels/")
+	var ac:bool=choice.get("format","")=="kn5"
+	var marker:=("/"+prefix).find("/levels/" if level else "/vehicles/")
 	var wrapper:=prefix.left(marker) if marker>=0 else ""
 	for name in names:
 		var low:=name.to_lower()
-		if low.ends_with(".pc") and pc and name!=pc: continue
-		if prefix and not low.begins_with(prefix):
+		if low.ends_with(".pc") and (not low.begins_with(prefix) or (pc and name!=pc)): continue
+		if excluded and Inventory.owner(low,excluded)!=Inventory.NONE: continue
+		# Flat exports can start at the ZIP root. A broad prefix must not
+		# absorb separate packages from the canonical game folders.
+		if ac and not low.begins_with(prefix): continue
+		if not ac and marker<0 and ("/levels/" in ("/"+low) or "/vehicles/" in ("/"+low) or "/content/" in ("/"+low)):
+			continue
+		if not low.begins_with(prefix):
 			if level:
 				if marker<0 or not (low.begins_with(wrapper+"art/") or low.begins_with(wrapper+"assets/")): continue
-			elif "/vehicles/common/" not in ("/"+low) and "/art/sound/" not in ("/"+low): continue
+			elif marker>=0 and low.begins_with(wrapper+"vehicles/common/"): pass
+			elif low.begins_with(wrapper+"art/sound/") or low.begins_with(wrapper+"assets/"):
+				if low.get_extension() in ["dae","jbeam","kn5","glb"]: continue
+			elif wrapper and low.begins_with("art/sound/") and not lookup.has(wrapper+low):
+				# Some wrapped vehicles deliberately ship global audio at root.
+				if low.get_extension() not in ["json","wav","ogg"]: continue
+			else: continue
 		filtered.append(name)
 	names=filtered
 	lookup.clear()
-	for name in names: lookup[name.to_lower()]=name
+	for name in names:
+		var low:=name.to_lower()
+		lookup[low]=name
+		if not level and wrapper and low.begins_with(wrapper): lookup[low.trim_prefix(wrapper)]=name
+
+func detect_package(kind:String) -> bool:
+	var inventory:=Inventory.new()
+	inventory.setup(zip,lookup,job,report)
+	inventory.index()
+	if job.cancelled() or report.error: return false
+	if inventory.maps and (kind=="map" or not inventory.vehicles):
+		if inventory.maps.size()>1: return report.fail("В архиве несколько карт. Выберите нужные уровни.")
+		choice=inventory.maps.values()[0]
+		choice["format"]="level"
+	elif inventory.vehicles:
+		if inventory.vehicles.size()>1: return report.fail("В ZIP несколько машин. Выберите нужную в списке.")
+		choice=inventory.model_choice(inventory.vehicles.keys()[0])
+	elif inventory.loose:
+		if inventory.loose.size()>1: return report.fail("В ZIP несколько папок моделей. Выберите нужную в списке.")
+		choice=inventory.model_choice(inventory.loose.keys()[0])
+	filter_selection()
+	return true
 
 static func valid_id(id) -> bool:
 	if not id is String or id.length()<1 or id.length()>64 or id.begins_with("builtin"): return false
@@ -62,11 +97,13 @@ func open(file:String, kind:String, diagnostics, label:="", task=null, known_id:
 	if magic==0x04034b50:
 		zip=Archive.new()
 		if not zip.open(file,src,job,report): return false
-		names=zip.names.duplicate()
 		var manifests := []
-		for name in names:
-			lookup[name.to_lower()]=name
-			if name.get_file().to_lower()=="mod.json": manifests.append(name)
+		for name in zip.names:
+			var low:String=name.to_lower()
+			if Inventory.ignored(low): continue
+			names.append(name)
+			lookup[low]=name
+			if low.get_file()=="mod.json" and "/mod_info/" not in ("/"+low): manifests.append(name)
 		if choice.has("manifest"):
 			if choice.manifest not in manifests: return report.fail("Нет выбранного манифеста.")
 			manifests=[choice.manifest]
@@ -88,24 +125,14 @@ func open(file:String, kind:String, diagnostics, label:="", task=null, known_id:
 						names.append(relative)
 						lookup[relative.to_lower()]=relative
 			return validate(report)
-		if not choice and not manifests:
-			var folders:={}
-			for name in names:
-				var low:="/"+name.to_lower()
-				var marker:=low.find("/levels/")
-				if marker<0: continue
-				var end:=low.find("/",marker+8)
-				if end>0 and (low.ends_with(".ter") or low.get_file() in ["info.json","items.level.json","main.level.json"]):
-					folders[low.substr(1,end)]=true
-			if folders.size()>1: return report.fail("В архиве несколько карт. Выберите нужные уровни.")
-			if folders:
-				choice={"folder":folders.keys()[0],"level":true,"format":"level"}
-				filter_selection()
+		if not choice and not manifests and not detect_package(kind): return false
 		if choice.get("level",false):
-			if not names or not "/levels/" in ("/"+choice.folder): return report.fail("Не найден каталог уровня BeamNG.drive.")
+			if not names or not (choice.get("root_level",false) or "/levels/" in ("/"+choice.folder)):
+				return report.fail("Не найден каталог уровня BeamNG.drive.")
 			if not known_id and not job.fingerprint: job.fingerprint=FileAccess.get_sha256(file)
 			var key:=known_id if known_id else identity("level","map",job.fingerprint,choice)
 			var level_name:String=choice.get("title",choice.folder.trim_suffix("/").get_file())
+			if not level_name: level_name=label.get_basename().left(56) if label else "Карта"
 			manifest={"schema":1,"id":key,"type":"map","version":"1.0","name":level_name,"dependencies":[]}
 			return valid_id(key)
 		if manifests.size()>1: return report.fail("Найдено несколько mod.json. Выберите один пакет.")
@@ -123,7 +150,9 @@ func open(file:String, kind:String, diagnostics, label:="", task=null, known_id:
 	if choice.get("skin"): corsa.skin=choice.skin
 	var source:=models[0].get_extension().to_lower()
 	native=source!="glb"
-	if native and not choice: kind="car"
+	if not native and not choice:
+		var low:="/"+models[0].to_lower()
+		if "/levels/" in low or "/content/tracks/" in low: kind="map"
 	var id:=known_id
 	if not id:
 		if not job.fingerprint: job.fingerprint=FileAccess.get_sha256(file)
@@ -147,27 +176,33 @@ func select_models(kind:String) -> bool:
 		if ext=="jbeam" or ("/vehicles/" in ("/"+low)): beam=true
 		if low.ends_with("ui_car.json") or "/content/cars/" in ("/"+low) or low.get_file()=="lods.ini": ac=true
 		if ext not in groups: continue
+		if choice.get("format","") in ["dae","kn5"] and ext!=choice.format: continue
+		# An index with no DAE group may still contain props and common parts.
+		if ext=="dae" and zip and not choice: continue
 		if low.get_file() in ["collider.kn5","driver.kn5"]: continue
 		if ("/levels/" in ("/"+low) or "/content/tracks/" in ("/"+low)) and ext!="glb" and not (kind=="map" and choice): continue
 		groups[ext].append(name)
 	if groups.kn5 and (ac or not groups.dae):
 		if not corsa.choose(self,groups.kn5): return false
 	elif groups.dae:
+		var shared:Array[String]=[]
 		for file in groups.dae:
 			var rel:=("/"+String(file).to_lower()).split("/vehicles/")
 			if rel.size()>1:
 				var candidate:=rel[1].get_slice("/",0)
-				if candidate!="common":
-					if folder and folder!=candidate: return report.fail("В ZIP несколько машин. Выберите архив одного автомобиля.")
-					folder=candidate
+				if candidate=="common":
+					shared.append(file)
+					continue
+				if folder and folder!=candidate: return report.fail("В ZIP несколько машин. Выберите архив одного автомобиля.")
+				folder=candidate
 			models.append(file)
+		if not models: return report.fail("Нет собственной модели автомобиля DAE.")
+		models.append_array(shared)
 		if models.size()>64: return report.fail("В пакете больше 64 моделей DAE.")
 	elif groups.glb:
 		if groups.glb.size()>1: return report.fail("Несколько GLB. Для выбора основной модели нужен mod.json.")
 		models.append(groups.glb[0])
 	else: return report.foreign(names)
-	if not choice and kind!="car" and models[0].get_extension().to_lower()!="glb":
-		report.warn("По найденной модели выбран автомобиль.")
 	if beam and not groups.dae and groups.glb: report.warn("Использована вложенная GLB.")
 	return not report.error
 
