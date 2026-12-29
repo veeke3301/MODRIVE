@@ -9,7 +9,8 @@ var screen := "home"
 var page := 0
 var previous_screen := "mods"
 var interior_tab := false
-var kind := "car"
+var gallery:=preload("res://ui/gallery.gd").new()
+var search:=LineEdit.new()
 var hitboxes := {}
 var touches := {}
 var hover := ""
@@ -24,6 +25,29 @@ var last_fps := 0
 
 func configure(main) -> void:
 	app = main
+	gallery.setup(self,app.browser)
+	search.placeholder_text="Поиск по названию"
+	search.clear_button_enabled=true
+	var input_box:=StyleBoxFlat.new()
+	input_box.bg_color=Color("202b37")
+	input_box.set_corner_radius_all(13)
+	input_box.content_margin_left=22
+	input_box.content_margin_right=19
+	search.add_theme_stylebox_override("normal",input_box)
+	var focus:StyleBoxFlat=input_box.duplicate()
+	focus.border_color=ORANGE
+	focus.set_border_width_all(2)
+	search.add_theme_stylebox_override("focus",focus)
+	search.add_theme_color_override("font_placeholder_color",MUTED)
+	search.max_length=70
+	search.add_theme_font_override("font",Text)
+	search.add_theme_font_size_override("font_size",21)
+	search.text_changed.connect(func(value):
+		app.browser.query=value.strip_edges()
+		page=0
+		app.browser.filter())
+	search.text_submitted.connect(func(_value):search.release_focus())
+	add_child(search)
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	for item in [shade,glass]:
 		item.mouse_filter = MOUSE_FILTER_IGNORE
@@ -50,7 +74,16 @@ func layout() -> void:
 	queue_redraw()
 
 func show_screen(target:String) -> void:
+	if app.browser.previewing: app.browser.interrupt_preview()
+	if target=="mods" and screen not in ["manage","delete","report","alignment"]:
+		app.browser.selected.clear()
+		app.browser.query=""
+		search.text=""
+	if target=="import" and screen!="review": app.browser.replacement=""
 	screen = target
+	search.release_focus()
+	search.visible=screen=="mods" and not app.busy
+	if screen=="mods": app.browser.refresh()
 	if not app.driver: app.reframe()
 	page = 0
 	hover = ""
@@ -72,6 +105,7 @@ func note(text:String) -> void:
 
 func _process(dt:float) -> void:
 	if not app: return
+	search.visible=screen=="mods" and not app.busy
 	if toast_time>0:
 		toast_time -= dt
 		if toast_time<=0: queue_redraw()
@@ -110,6 +144,9 @@ func drag(index:int,pos:Vector2) -> void:
 
 func _input(e:InputEvent) -> void:
 	if not app or app.picker.visible: return
+	if search.visible and (e is InputEventMouseButton or e is InputEventScreenTouch):
+		if search.get_rect().has_point(e.position): return
+		if e.pressed: search.release_focus()
 	if app.busy:
 		if e is InputEventScreenTouch or (e is InputEventMouseButton and e.button_index==MOUSE_BUTTON_LEFT):
 			if e.pressed and find_button(e.position)=="cancel_import": app.cancel_import()
@@ -128,6 +165,7 @@ func _input(e:InputEvent) -> void:
 			queue_redraw()
 
 func activate(id:String) -> void:
+	if app.busy or app.browser.handle(id): return
 	match id:
 		"play": app.play()
 		"where": show_screen("maps")
@@ -147,8 +185,9 @@ func activate(id:String) -> void:
 		"cars","cabins":
 			interior_tab = id=="cabins"
 			page=0
-		"earlier": page=maxi(0,page-1)
-		"later": page+=1
+		"earlier","later":
+			if app.browser.previewing: app.browser.interrupt_preview()
+			page=maxi(0,page+(-1 if id=="earlier" else 1))
 		"fps": app.update_option("fps",not app.settings.fps)
 		"limit": app.update_option("limit",30 if app.settings.limit==60 else 60)
 		_:
@@ -158,7 +197,6 @@ func activate(id:String) -> void:
 				"switch": app.toggle(value)
 				"paint": app.update_option("paint",int(value))
 				"quality": app.update_option("quality",int(value))
-				"type": kind = value
 	queue_redraw()
 
 func button(id:String,r:Rect2,title:String,primary:=false,glyph:="",px:=21) -> void:
@@ -188,6 +226,8 @@ func _draw() -> void:
 	else:
 		if screen=="home":
 			home()
+		elif screen in ["review","mods","manage","delete","alignment","options","complete"]:
+			gallery.draw()
 		else:
 			panel()
 	if app.settings.fps and screen!="pause":
@@ -205,7 +245,7 @@ func _draw() -> void:
 		var center:=size*0.5
 		var place:=center-Vector2(308,142)
 		box(Rect2(place,Vector2(616,284)),Color("111820"),24,STROKE)
-		var sequence:="%d / %d" % [app.import_total-app.import_queue.size(),app.import_total]
+		var sequence:="%d / %d" % [maxi(1,app.import_total-app.import_queue.size()),app.import_total]
 		label(place.x+32,place.y+45,"ИМПОРТ   ·   "+sequence,17,MUTED)
 		label(place.x+32,place.y+94,"Отмена…" if state[2] else state[0],26,WHITE,Bold,460)
 		if state[1]>=0: label(place.x+476,place.y+94,str(state[1])+"%",25,ORANGE,Bold,108,HORIZONTAL_ALIGNMENT_RIGHT)
@@ -295,25 +335,25 @@ func panel() -> void:
 			label(x,y+482,"Рендерер",17,MUTED)
 			label(x,y+521,RenderingServer.get_current_rendering_method().to_upper()+"   /   "+RenderingServer.get_video_adapter_name(),18,WHITE,Text,w)
 		"import":
-			label(x,y+39,"Автоматический импорт",23)
-			label(x,y+80,"ZIP с машиной, пакет MODRIVE или отдельная модель.",20,MUTED,Text,w)
-			label(x,y+158,"Отдельный файл GLB",23)
-			label(x,y+198,"Выберите назначение 3D-модели перед импортом.",20,MUTED,Text,w)
-			for i in 3:
-				var k:String = ["car","map","interior"][i]
-				button("type:"+k,Rect2(x+(w+9)*i/3,y+230,(w-18)/3,64),KIND[k],kind==k,"",19)
-			if app.import_details.size(): button("details",Rect2(x,y+315,w,60),"Журнал последнего импорта",false,"",19)
-			else: label(x,y+359,"Размер зависит от памяти и свободного места.",19,WHITE,Text,w)
-			label(x,y+404,"Статические модели · GLB, DAE и открытые KN5.",19,MUTED,Text,w)
+			box(Rect2(x,y+5,w,202),Color("202b37"),18,STROKE)
+			symbol("plus",Vector2(x+52,y+58),ORANGE,1.55)
+			label(x+99,y+67,"Добавить моды",29)
+			label(x+28,y+124,"Выбери ZIP или модель. Игра сама найдёт",21,MUTED,Text,w-56)
+			label(x+28,y+160,"автомобили, комплектации, салоны и карты.",21,MUTED,Text,w-56)
+			label(x,y+260,"ZIP    /    GLB    /    DAE    /    KN5",21,WHITE)
+			label(x,y+304,"Распаковывать архивы вручную не нужно.",19,MUTED,Text,w)
+			var split:float=(w-10)*.5
+			button("options",Rect2(x,y+354,split,64),"Дополнительно",false,"settings",20)
+			button("details" if app.import_details else "mods",Rect2(x+split+10,y+354,split,64),"Журнал импорта" if app.import_details else "Мои моды",false,"",20)
 			button("open",Rect2(x,y+480,w,82),"Выбрать файл",true,"plus",23)
 		_:
 			var selection := "map" if screen=="maps" else ("interior" if interior_tab else "car")
-			var ids:Array = app.list_content(selection if screen!="mods" else "all")
+			var ids:Array = app.list_content(selection)
 			if screen=="garage":
 				button("cars",Rect2(x,y,w*0.5-5,57),"Автомобили",not interior_tab)
 				button("cabins",Rect2(x+w*0.5+5,y,w*0.5-5,57),"Салоны",interior_tab)
 			else:
-				label(x,y+36,("Установлено модов" if screen=="mods" else "Доступно карт")+"  ·  "+str(ids.size()),21,MUTED)
+				label(x,y+36,"Доступно карт"+"  ·  "+str(ids.size()),21,MUTED)
 			if not ids:
 				label(x,y+168,"Модов пока нет",27)
 				label(x,y+213,"Выберите архив или модель с устройства.",20,MUTED,Text,w)
@@ -323,28 +363,25 @@ func panel() -> void:
 				var id:String = ids[i+page*limit]
 				var built := id.begins_with("builtin")
 				var m:Dictionary = app.store.catalog.get(id,{})
-				var is_manager := screen=="mods"
 				var reason:String = app.store.status(id) if not built else ""
-				var active:bool = id not in app.store.disabled if is_manager else app.settings[selection]==id
-				var row := Rect2(x,y+75+i*86,w,77)
-				var code := ("switch:" if is_manager else "pick:")+id
+				var active:bool = app.settings[selection]==id
+				var solo:=screen=="garage" and interior_tab and not built
+				var row := Rect2(x,y+75+i*86,w-129 if solo else w,77)
+				if solo: button("solo:"+id,Rect2(x+w-120,row.position.y,120,77),"Ехать",true,"",19)
+				var code := "pick:"+id
 				hitboxes[code]=row
-				box(row,HOVER if hover==code or pressed(code) else PANEL,11,ORANGE if active and not is_manager else STROKE)
+				box(row,HOVER if hover==code or pressed(code) else PANEL,11,ORANGE if active else STROKE)
 				symbol(m.get("type",selection),Vector2(x+35,row.get_center().y),ORANGE if active else MUTED)
-				label(x+68,row.position.y+32,app.title(id),20,WHITE,Bold,w-175)
+				label(x+68,row.position.y+32,app.title(id),20,WHITE,Bold,row.size.x-150)
 				var details:String = "Встроено" if built else KIND[m.type]+"  ·  v"+m.version+"  ·  "+id
-				label(x+68,row.position.y+58,reason if reason else details,16,ORANGE if reason else MUTED,Text,w-142)
-				if is_manager:
-					box(Rect2(x+w-77,row.position.y+22,59,33),ORANGE if active else Color("424e57"),18)
-					draw_circle(Vector2(x+w-(35 if active else 60),row.get_center().y),11,WHITE)
-				elif active: symbol("done",Vector2(x+w-34,row.get_center().y),ORANGE)
+				label(x+68,row.position.y+58,reason if reason else details,16,ORANGE if reason else MUTED,Text,row.size.x-126)
+				if active: symbol("done",Vector2(row.end.x-34,row.get_center().y),ORANGE)
 			if screen=="garage" and not interior_tab and app.settings.car=="builtin_car":
 				for i in Coupe.COLORS.size():
 					var chip := Rect2(x+i*57,y+432,54,60)
 					draw_circle(chip.get_center(),18,Color(Coupe.COLORS[i]),true,-1,true)
 					if i==app.settings.paint: draw_arc(chip.get_center(),22,0,TAU,48,WHITE,2.4,true)
 					hitboxes["paint:"+str(i)]=chip
-			if screen=="mods" and app.import_details.size(): button("details",Rect2(x,y+427,w-163,61),"Журнал последнего импорта",false,"",19)
 			if page>0: button("earlier",Rect2(x+w-142,y+427,64,61),"",false,"prev")
 			if (page+1)*limit<ids.size(): button("later",Rect2(x+w-66,y+427,64,61),"",false,"next")
 			button("import",Rect2(x,y+505,w,67),"Импортировать мод",false,"plus")

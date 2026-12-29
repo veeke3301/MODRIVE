@@ -249,6 +249,7 @@ func commit_package(plan:Dictionary) -> String:
 	labels.set_value("names",m.id,m.name)
 	labels.set_value("choice",m.id,pack.choice)
 	labels.set_value("hash",m.id,pack.job.fingerprint)
+	labels.set_value("cover",m.id,pack.choice.get("cover",""))
 	labels.set_value("installed",m.id,int(Time.get_unix_time_from_system()))
 	var label_path:=directory.path_join("labels.cfg")
 	if labels.save(label_path+".tmp")!=OK or DirAccess.rename_absolute(label_path+".tmp",label_path)!=OK:
@@ -288,6 +289,7 @@ func inspect_file(source:String,copy:String,task,report) -> Array:
 	var found:=Discovery.new().scan(copy,source.uri_decode().get_file(),task,report)
 	for item in found:
 		item.choice["format"]=item.ext
+		item.choice["cover"]=item.cover
 		item.duplicate=existing(item)!=""
 		item.selected=not item.duplicate
 	task.step("Каталог готов",100)
@@ -327,7 +329,7 @@ func preview_plan(item:Dictionary,task) -> Dictionary:
 					var factor:=minf(1,448.0/maxi(dim.x,dim.y))
 					if factor<1: image.resize(maxi(1,int(dim.x*factor)),maxi(1,int(dim.y*factor)))
 					return {"image":image}
-	if item.kind=="library" or item.ext=="level": return {}
+	if item.kind=="library": return {}
 	return prepare(item.source,item.kind,task,item.choice,"",true)
 
 func preview(item:Dictionary,tree:SceneTree) -> Variant:
@@ -335,15 +337,36 @@ func preview(item:Dictionary,tree:SceneTree) -> Variant:
 	job=Job.new(maximum)
 	worker=Thread.new()
 	var result=null
-	if worker.start(preview_plan.bind(item,job))==OK:
+	if worker.start(preview_plan.bind(item.duplicate(true),job))==OK:
 		while worker.is_alive(): await tree.process_frame
 		var plan:Dictionary=worker.wait_to_finish()
 		if not job.cancelled():
 			if plan.has("image"): result=plan.image
 			elif plan.has("state"): result=assets.decoders.glb.scene(plan.state,plan.report)
+			elif plan.has("level"):
+				result=level_preview(plan.level)
+		cleanup()
 	worker=null
 	job=null
 	return result
+
+func level_preview(level) -> Node3D:
+	var pages:=preload("res://mods/terrain_pages.gd").new()
+	if not pages.open(level): return null
+	var pose:Vector3=level.xyz(level.spawns[0].position) if level.spawns else level.offset+Vector3(-1,0,1)*level.step*level.side*.5
+	var center:=pages.cell_key(pose)
+	var paint:=preload("res://mods/level_materials.gd").new(level)
+	var model:=Node3D.new()
+	for i in range(-1,2):
+		for j in range(-1,2):
+			var part:=Node3D.new()
+			pages.build(part,center+Vector2i(i,j),paint)
+			for mesh in part.get_children():
+				if mesh is MeshInstance3D:
+					part.remove_child(mesh)
+					model.add_child(mesh)
+			part.free()
+	return model
 
 func install_choice(item:Dictionary,tree:SceneTree,replace:="") -> String:
 	return await install_async(item.source,item.kind,tree,item.choice,replace)

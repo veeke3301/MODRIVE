@@ -7,7 +7,8 @@ const Store = preload("res://mods/mod_store.gd")
 const Dashboard = preload("res://ui/dashboard.gd")
 const DEFAULTS := {"car":"builtin_car","map":"builtin_map","interior":"builtin_none"}
 const NAMES := {"builtin_car":"VECTOR 01","builtin_map":"Полигон 01","builtin_none":"Без салона"}
-var settings := {"quality":1,"limit":60,"fps":false,"paint":0,"car":"builtin_car","map":"builtin_map","interior":"builtin_none"}
+var browser:=preload("res://app/mod_browser.gd").new()
+var settings := {"maximum":false,"quality":1,"limit":60,"fps":false,"paint":0,"car":"builtin_car","map":"builtin_map","interior":"builtin_none"}
 var store := Store.new()
 var ui := Dashboard.new()
 var picker := FileDialog.new()
@@ -29,6 +30,9 @@ func _ready() -> void:
 			if typeof(value)==typeof(settings[key]): settings[key]=value
 		var off = config.get_value("mods","disabled",[])
 		if off is Array: store.disabled=off
+	store.maximum=settings.maximum
+	browser.configure(self)
+	add_child(browser)
 	settings.quality = clampi(settings.quality,0,2)
 	settings.paint = clampi(settings.paint,0,Coupe.COLORS.size()-1)
 	normalize()
@@ -41,6 +45,7 @@ func _ready() -> void:
 	picker.file_mode = FileDialog.FILE_MODE_OPEN_FILES
 	picker.use_native_dialog = true
 	picker.title = "MODRIVE  /  Выберите моды"
+	picker.canceled.connect(func():browser.replacement="")
 	picker.files_selected.connect(import_files)
 	picker.file_selected.connect(import_file)
 	# Android content providers frequently omit the file extension or return a generic MIME type.
@@ -119,6 +124,8 @@ func choose(id:String,kind:String) -> void:
 			return
 	var before:String = settings[kind]
 	settings[kind]=id
+	if kind=="interior" and id!="builtin_none" and car.has_meta("standalone_cabin"):
+		choose("builtin_car","car")
 	if kind=="car":
 		var selected := make_car()
 		if not selected:
@@ -167,42 +174,10 @@ func add_result(source:String, id:String) -> void:
 	if import_details.size()==4095: import_details.append("Журнал заполнен.")
 
 func import_files(paths:PackedStringArray) -> void:
-	if busy or paths.is_empty(): return
-	busy=true
-	ui.touches.clear()
-	ui.hitboxes.clear()
-	ui.queue_redraw()
-	import_details.clear()
-	import_total=paths.size()
-	import_queue=Array(paths)
-	var installed:=0
-	var last:=""
-	var errors:PackedStringArray=[]
-	while import_queue:
-		var path:String=import_queue.pop_front()
-		var id:=await store.install_async(path,ui.kind,get_tree())
-		add_result(path,id)
-		if id:
-			installed+=1
-			last=id
-		elif store.last_report.error:
-			errors.append(store.last_report.error)
-	busy=false
-	if installed:
-		ui.show_screen("mods")
-		ui.page = floori((store.catalog.size()-1)/4.0)
-		save()
-	if import_total==1 and installed:
-		ui.note("Установлен мод «"+title(last)+"»\n"+store.last_report.describe())
-	elif import_total==1:
-		ui.note(store.last_report.describe())
-	else:
-		ui.note("Установлено %d из %d\n%s" % [installed,import_total,"\n".join(errors)])
-	ui.queue_redraw()
+	await browser.inspect_files(paths)
 
 func cancel_import() -> void:
-	import_queue.clear()
-	if store.job: store.job.cancel()
+	browser.cancel()
 
 func _exit_tree() -> void:
 	store.shutdown()
@@ -253,7 +228,7 @@ func back() -> void:
 	if busy:
 		cancel_import()
 		return
-	if picker.visible: return
+	if picker.visible or browser.back(): return
 	match ui.screen:
 		"report": ui.show_screen(ui.previous_screen)
 		"drive": pause_game(true)
@@ -270,6 +245,9 @@ func _notification(what:int) -> void:
 
 func _unhandled_key_input(e:InputEvent) -> void:
 	if not e.pressed or e.echo or picker.visible: return
+	if ui.search.has_focus():
+		if e.keycode==KEY_ESCAPE: ui.search.release_focus()
+		return
 	if busy:
 		if e.keycode==KEY_ESCAPE: cancel_import()
 		return

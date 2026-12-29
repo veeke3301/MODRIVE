@@ -133,7 +133,9 @@ func tap_button(ui, id:String) -> void:
 func test_restore(app, dir:String) -> void:
 	for file in ["car.glb","field.zip","seat.zip"]:
 		await app.import_file(dir.path_join(file))
-		expect(not app.busy and app.ui.screen=="mods" and not app.store.last_report.error,"file callback "+file)
+		expect(not app.busy and app.ui.screen=="review" and app.browser.checked().size()==1,"file review "+file)
+		await app.browser.commit()
+		expect(not app.busy and app.ui.screen=="complete" and not app.store.last_report.error,"file callback "+file)
 	var cars:Array = app.list_content("car")
 	if cars.size()!=2:
 		expect(false,"one imported car alongside the demo")
@@ -144,13 +146,16 @@ func test_restore(app, dir:String) -> void:
 	app.choose("field","map")
 	app.choose("seat","interior")
 	await app.import_file(dir.path_join("broken.glb"))
+	if app.ui.screen=="review": await app.browser.commit()
 	expect(not app.busy and app.store.last_report.error and app.store.catalog.size()==3,"failure leaves garage intact")
 	for i in 2: await process_frame
 	tap_button(app.ui,"details")
 	for i in 2: await process_frame
-	expect(app.ui.screen=="report" and "broken.glb" in app.import_details[0] and app.import_details.size()>1,"view diagnostics after import")
+	expect(app.ui.screen=="report" and "broken" in app.import_details[0] and app.import_details.size()>1,"view diagnostics after import")
 	app.back()
 	expect(app.ui.screen=="mods","return from import report")
+	app.ui.show_screen("home")
+	await app.browser.stop_preview()
 	app.free()
 	var restored = load("res://app/Main.tscn").instantiate()
 	root.add_child(restored)
@@ -178,7 +183,97 @@ func test_restore(app, dir:String) -> void:
 	for i in 2: await process_frame
 	tap_button(ui,"leave")
 	expect(ui.screen=="home" and restored.driver==null and restored.settings.car==car_id,"restored drive returns to garage")
+	await test_browser(restored,dir)
 	restored.free()
+
+func touch(ui,id:String) -> void:
+	for frame in 2: await process_frame
+	tap_button(ui,id)
+	for frame in 2: await process_frame
+	while ui.app.busy: await process_frame
+
+func test_browser(app,dir:String) -> void:
+	var ui=app.ui
+	var b=app.browser
+	var source:=dir.path_join("collection.zip")
+	var sha:=FileAccess.get_sha256(source)
+	await touch(ui,"import")
+	await touch(ui,"options")
+	await touch(ui,"maximum")
+	expect(app.store.maximum and app.settings.maximum,"maximum texture option")
+	await touch(ui,"maximum")
+	await touch(ui,"browse_back")
+	await app.import_file(source)
+	expect(b.cards.size()==7 and b.checked().size()==7,"automatic discovery and preselection")
+	await touch(ui,"all")
+	await touch(ui,"mark:0")
+	await touch(ui,"later")
+	await touch(ui,"mark:3")
+	expect(b.checked().size()==2,"selection persists across pages")
+	await touch(ui,"commit")
+	expect(ui.screen=="complete" and b.installed.size()==2 and b.failed==0,"two selected items installed")
+	await touch(ui,"mods")
+	expect(ui.search.visible and b.library.size()==5 and b.total_bytes>0,"installed cards and storage")
+	await touch(ui,"sort")
+	expect(b.sort_index==1,"sort control")
+	await app.import_file(source)
+	expect(b.checked().size()==5 and b.cards[0].duplicate and b.cards[3].duplicate,"exclude duplicates on repeat")
+	await touch(ui,"mark:0")
+	expect(not b.cards[0].selected,"duplicate tap leaves previous install")
+	await touch(ui,"commit")
+	expect(b.installed.size()==5 and app.store.catalog.size()==10,"install all remaining entries")
+	await touch(ui,"mods")
+	ui.search.text="Sprint · Snow"
+	ui.search.text_changed.emit(ui.search.text)
+	expect(b.filtered.size()==1,"case independent search")
+	var key:String=b.filtered[0].id
+	await touch(ui,"inspect_id:"+key)
+	await touch(ui,"switch:"+key)
+	expect(key in app.store.disabled,"disable selected model")
+	await touch(ui,"switch:"+key)
+	await touch(ui,"align")
+	await touch(ui,"flip")
+	await touch(ui,"more:0")
+	await touch(ui,"save_pose")
+	var adjustment:Array=app.store.adjustment(key)
+	expect(is_equal_approx(adjustment[0],1.1) and absf(adjustment[5])==180,"scale and reverse direction")
+	await touch(ui,"again")
+	expect(ui.screen=="mods" and not app.store.status(key) and app.store.adjustment(key)==adjustment,"reinstall preserves local fit")
+	await touch(ui,"inspect_id:"+key)
+	# Simulate a file picker callback for an update without opening a desktop dialog.
+	b.replacement=key
+	await app.import_file(source)
+	var target:int=b.cards.find_custom(func(c):return c.title=="Sprint · Snow")
+	expect(target>=0 and b.checked().size()==1,"only one compatible replacement at a time")
+	if target>=0:
+		b.toggle_card(target)
+		await touch(ui,"commit")
+		expect(b.installed==[key] and app.store.catalog.size()==10 and app.store.adjustment(key)==adjustment,"replace one item without resetting its position")
+		await touch(ui,"mods")
+		ui.search.text="Sprint · Snow"
+		ui.search.text_changed.emit(ui.search.text)
+		await touch(ui,"inspect_id:"+key)
+	await touch(ui,"delete_one")
+	await touch(ui,"cancel_delete")
+	expect(ui.screen=="manage" and app.store.catalog.has(key),"cancel removal")
+	await touch(ui,"browse_back")
+	ui.search.text="Sprint"
+	ui.search.text_changed.emit(ui.search.text)
+	await touch(ui,"all")
+	var n:int=b.selected.size()
+	await touch(ui,"delete_many")
+	expect(n==2 and ui.screen=="delete" and b.pending_remove.size()==2,"confirm filtered bulk delete")
+	await touch(ui,"remove_confirmed")
+	expect(not app.store.catalog.has(key) and app.store.catalog.size()==10-n and FileAccess.get_sha256(source)==sha,"bulk delete owns only installed copies")
+	await app.import_file(source)
+	await touch(ui,"browse_back")
+	expect(not b.cards and not app.store.staging and app.store.catalog.size()==10-n,"cancel review releases private copies")
+	ui.show_screen("garage")
+	await touch(ui,"cabins")
+	await touch(ui,"solo:seat")
+	expect(app.driver and app.settings.car=="seat" and app.car.has_meta("standalone_cabin"),"drive the cabin by itself")
+	if app.driver: app.leave()
+	await b.stop_preview()
 
 func test_import_pipeline(dir:String) -> void:
 	var store:=Store.new(dir.path_join("inbox"))
