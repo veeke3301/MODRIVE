@@ -235,6 +235,7 @@ func play() -> void:
 	driver=Driver.new()
 	stage.add_child(driver)
 	driver.setup(car,stage.camera,road.get_meta("spawn"),cabin)
+	if road.has_method("follow"): road.follow(driver)
 	if road.has_meta("floor_limit"): driver.fall_limit=road.get_meta("floor_limit")
 	ui.show_screen("drive")
 

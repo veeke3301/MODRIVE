@@ -1,4 +1,6 @@
 extends RefCounted
+const Level=preload("res://mods/beam_level.gd")
+const World=preload("res://mods/level_world.gd")
 const Storage=preload("res://mods/storage.gd")
 const Discovery=preload("res://mods/discovery.gd")
 const Placement=preload("res://mods/placement.gd")
@@ -98,6 +100,15 @@ func load_mod(id:String) -> Node3D:
 
 func instantiate(pack, report, prepared:Dictionary={}) -> Node3D:
 	var m:Dictionary = pack.manifest
+	if pack.choice.get("level",false):
+		var data=prepared.get("level")
+		if not data:
+			data=Level.new()
+			if not data.read(pack,directory,false): return null
+		var world:=World.new()
+		if world.setup(data,adjustment(m.id)): return world
+		world.free()
+		return null
 	var textures = prepared.get("textures",Textures.new(pack.job))
 	if m.type=="library":
 		for f in pack.names:
@@ -174,9 +185,6 @@ func prepare(source:String, kind:String, task, choice:={}, replace:="", preview:
 	var pack:=Pack.new()
 	if not pack.open(pending,kind,report,source.uri_decode().get_file(),task,replace,choice): return result
 	var m:=pack.manifest
-	if pack.choice.get("level",false):
-		report.fail("Карта BeamNG.drive · "+m.name+". Найден уровень, но сборка сцены TER и дорог ещё не завершена.")
-		return result
 	if replace and (not catalog.has(replace) or replace!=m.id or catalog[replace].type!=m.type):
 		report.fail("Для обновления выберите ту же категорию и идентификатор пакета.")
 		return result
@@ -185,7 +193,11 @@ func prepare(source:String, kind:String, task, choice:={}, replace:="", preview:
 		return result
 	if task.cancelled(): return result
 	task.step("Распаковка и чтение модели",50)
-	if pack.native or (m.type!="library" and m.model.get_extension().to_lower()=="glb"):
+	if pack.choice.get("level",false):
+		var level:=Level.new()
+		if not level.read(pack,directory,true): return result
+		result["level"]=level
+	elif pack.native or (m.type!="library" and m.model.get_extension().to_lower()=="glb"):
 		var bytes:=vehicle.convert(pack) if pack.native else pack.bytes(m.model)
 		if pack.native and not preview and not bytes.is_empty() and not task.cancelled():
 			if not vehicle.stage(directory.path_join(".converting"),bytes,pack): return result
@@ -249,6 +261,8 @@ func commit_package(plan:Dictionary) -> String:
 	if plan.replace:
 		Storage.clear_cache(directory,m.id)
 		DirAccess.remove_absolute(backup)
+	if plan.has("level") and DirAccess.rename_absolute(plan.level.cache,directory.path_join(m.id+".terrain"))!=OK:
+		last_report.warn("Рельеф будет восстановлен из архива.")
 	if cache and DirAccess.rename_absolute(directory.path_join(".converting"),cache)!=OK:
 		last_report.warn("Модель будет заново сконвертирована при открытии.")
 	catalog[m.id]=m

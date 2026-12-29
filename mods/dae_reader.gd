@@ -14,10 +14,17 @@ var floats_left:=0
 var instances:=0
 var xml_count:=0
 var spool
+var library_nodes:={}
+var active_nodes:={}
+var visits:=0
 
 func parse(data:PackedByteArray) -> Dictionary:
 	var xml:=XMLParser.new()
-	if xml.open_buffer(data)!=OK: return {}
+	# XMLParser can report the last closing tag twice after a terminal CRLF.
+	var end:=data.size()
+	while end and data[end-1] in [9,10,13,32]: end-=1
+	if end!=data.size(): data=data.slice(0,end)
+	if not end or xml.open_buffer(data)!=OK: return {}
 	var stack:=[{"children":[]}]
 	while true:
 		var result:=xml.read()
@@ -144,6 +151,9 @@ func convert_document() -> bool:
 		materials[attr(mat,"id")]=[name,effects.get(fx,{})]
 	for geo in each(child(root,"library_geometries"),"geometry"):
 		geometry[attr(geo,"id")]=geo
+	for node in each(child(root,"library_nodes"),"node"):
+		var key:=attr(node,"id")
+		if key: library_nodes[key]=node
 	var scenes:=each(child(root,"library_visual_scenes"),"visual_scene")
 	var main:=attr(child(child(root,"scene"),"instance_visual_scene"),"url").trim_prefix("#")
 	for scene in scenes:
@@ -177,7 +187,9 @@ func read_effect(profile:Dictionary) -> Dictionary:
 		break
 	return out
 
-func visit(n:Dictionary, pose:Transform3D) -> bool:
+func visit(n:Dictionary, pose:Transform3D,depth:=0) -> bool:
+	visits+=1
+	if depth>80 or visits>30000: return report.fail("Превышена сложность иерархии DAE.")
 	if pack.job.cancelled(): return false
 	for op in n.children:
 		if op.tag not in ["matrix","translate","scale","rotate"]: continue
@@ -202,7 +214,15 @@ func visit(n:Dictionary, pose:Transform3D) -> bool:
 			bindings[attr(m,"symbol")]=attr(m,"target").trim_prefix("#")
 		if not mesh(geometry[id],label,pose,bindings): return false
 	for nested in each(n,"node"):
-		if not visit(nested,pose): return false
+		if not visit(nested,pose,depth+1): return false
+	for ref in each(n,"instance_node"):
+		var url:=attr(ref,"url")
+		var key:=url.trim_prefix("#")
+		if not url.begins_with("#") or not library_nodes.has(key) or active_nodes.has(key):
+			return report.fail("Не найдена или зациклена локальная ссылка DAE · "+key.left(80))
+		active_nodes[key]=true
+		if not visit(library_nodes[key],pose,depth+1): return false
+		active_nodes.erase(key)
 	return true
 
 func mesh(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary) -> bool:
@@ -230,6 +250,7 @@ func mesh_copy(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary)
 		var acc:=child(child(src,"technique_common"),"accessor")
 		var step:=attr(acc,"stride","3").to_int()
 		var offset:=attr(acc,"offset","0").to_int()
+		if attr(raw,"count")=="0": continue
 		var values:=numbers(raw)
 		if step<1 or step>32 or offset<0 or values.is_empty() or offset>=values.size():
 			return report.fail("Повреждён массив DAE · "+label)

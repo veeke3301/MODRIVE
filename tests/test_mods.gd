@@ -449,3 +449,18 @@ func test_collection(dir:String) -> void:
 	for kind in ["car","map"]:
 		expect(not store.install(level_zip,kind) and "Карта BeamNG.drive" in store.last_report.error,"no misleading car import for "+kind)
 	store.discard()
+
+	var map_id:=await store.install_async(dir.path_join("mesa.zip"),"map",self)
+	expect(map_id!="" and FileAccess.file_exists(folder.path_join(map_id+".terrain")),"commit TER after validation")
+	if not map_id: return
+	var road=store.load_mod(map_id)
+	expect(road and road.has_meta("spawn") and absf(road.get_meta("spawn").origin.y-8.32)<.01,"project sky spawn onto native terrain")
+	if road:
+		expect(road.props.placements==1 and road.roads.samples>1 and is_nan(road.terrain.elevation(Vector3(255,0,-255))),"TER hole, instanced COLLADA CRLF, both road classes")
+		road.free()
+	expect(not store.install(dir.path_join("bad_ter.zip"),"map") and not FileAccess.file_exists(folder.path_join(".terrain-working")),"corrupt TER cannot replace installed map")
+	DirAccess.remove_absolute(folder.path_join(map_id+".terrain"))
+	road=store.load_mod(map_id)
+	expect(road and FileAccess.file_exists(folder.path_join(map_id+".terrain")),"regenerate terrain cache")
+	if road: road.free()
+	expect(Store.Storage.remove(store,[map_id])==1 and not FileAccess.file_exists(folder.path_join(map_id+".terrain")),"remove private terrain only")

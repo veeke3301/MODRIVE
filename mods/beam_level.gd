@@ -65,6 +65,7 @@ func index_object(record:Dictionary) -> void:
 	if record.get("hidden")==true: return
 	var pos=record.get("position",[0,0,0])
 	if not Pack.vector_ok(pos): return
+	if not record.has("position"): record["position"]=pos
 	match record.get("class"):
 		"TerrainBlock":
 			if not terrain: terrain=record
@@ -72,6 +73,9 @@ func index_object(record:Dictionary) -> void:
 		"SpawnSphere","PlayerSpawnSphere":
 			if spawns.size()<1024: spawns.append(record)
 		"TSStatic":
+			if props.size()>=mini(12000,pack.job.budget/8192):
+				pack.report.fail("Превышен бюджет объектов карты.")
+				return
 			var file:=resolve(record.get("shapeName"))
 			if file.get_extension().to_lower()=="dae": props.append([file,record])
 			else: pack.report.warn("Часть окружения отсутствует или использует внешний формат.")
@@ -84,13 +88,18 @@ func index_object(record:Dictionary) -> void:
 				return
 			var points:=PackedVector3Array()
 			var widths:=PackedFloat32Array()
+			var depths:=PackedFloat32Array()
+			var ups:=PackedVector3Array()
 			for n in nodes:
 				if not n is Array or n.size()<4 or not Pack.vector_ok(n.slice(0,3)): return
 				var width:=positive(n[3],0,512)
 				if not width: return
 				points.append(xyz(n))
 				widths.append(width)
-			roads.append({"points":points,"widths":widths,"solid":record["class"]=="MeshRoad",
+				depths.append(positive(n[4],.25,512) if n.size()>=5 else .25)
+				var up:=xyz(n.slice(5,8)) if n.size()>=8 and Pack.vector_ok(n.slice(5,8)) else Vector3.UP
+				ups.append(up.normalized() if up.length_squared()>.01 else Vector3.UP)
+			roads.append({"points":points,"ups":ups,"depths":depths,"repeat":positive(record.get("textureLength"),10,10000),"widths":widths,"solid":record["class"]=="MeshRoad",
 				"mat":str(record.get("topMaterial",record.get("material",record.get("Material","")))).left(160)})
 
 func index_materials(file:String) -> void:
@@ -127,7 +136,7 @@ func read(source,dir:String,staging:bool) -> bool:
 		if not low.begins_with(folder): continue
 		if low.ends_with(".ter") and (not first or low.get_file()=="theterrain.ter"): first=name
 		if low.ends_with("items.level.json"): files.append(name)
-		if low.ends_with("/road/materials.cs"): legacy_roads(name)
+		if low.ends_with("/materials.cs"): legacy_roads(name)
 		if low.ends_with("materials.json"): index_materials(name)
 		if pack.report.error or pack.job.cancelled(): return false
 	if not files and resolve("main.level.json"):
@@ -152,8 +161,7 @@ func read(source,dir:String,staging:bool) -> bool:
 	terrain_file=resolve(terrain.get("terrainFile"))
 	if not terrain_file: terrain_file=first
 	if not terrain_file:
-		if props or roads.any(func(r):return r.solid): return true
-		return pack.report.fail("Карта BeamNG.drive · не найден рельеф TER или опорные объекты в items.level.json.")
+		return pack.report.fail("Карта BeamNG.drive · не найден поддерживаемый рельеф TER.")
 	var size:int=pack.byte_size(terrain_file)
 	var final_path:String=dir.path_join(pack.manifest.id+".terrain")
 	cache=dir.path_join(".terrain-working") if staging else final_path

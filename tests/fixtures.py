@@ -343,3 +343,24 @@ package('bundle.zip', {a+'/'+b:c for a in ('seat','field') for b,c in
 # Level metadata alone must never produce an installed vehicle or an empty world.
 package('unbuilt_level.zip', {'outer/levels/prairie/info.json':'{"title":"Prairie"}',
                                'outer/levels/prairie/art/props/sign.dae':dae(['sign'], .7,1.2)})
+
+# A miniature original TER, with an empty cell, a driving surface and an elevated bridge.
+side = 129
+heights = struct.pack("<H", 256)*side**2
+layers = bytearray(side**2)
+layers[0] = 255
+ter = struct.pack("<BI", 9, side)+heights+layers+struct.pack("<IB", 1, 4)+b"Sand"
+folder = "nested/levels/mesa/"
+scene = [{"class":"TerrainBlock","terrainFile":"road.ter","squareSize":4,"position":[-256,-256,0]},
+         {"class":"SpawnSphere","name":"spawn_default","position":[0,0,500]},
+         {"class":"DecalRoad","material":"asphalt","nodes":[[0,60,8,7],[0,-160,8,7]]},
+         {"class":"MeshRoad","topMaterial":"bridge","nodes":[[40,-5,9,5,1],[40,20,9,5,1]]},
+         {"class":"TSStatic","shapeName":"sign.dae","position":[25,0,8]}]
+sign = dae(["sign"], .25, 1.5).replace('<node name="sign">','<node id="template" name="sign">')
+start = sign.index('<node id="template"')
+end = sign.index('</node>', start)+7
+sign = (sign[:start]+'<node><instance_node url="#template"/></node>'+sign[end:]).replace(
+    '<scene>', '<library_nodes>'+sign[start:end]+'</library_nodes><scene>')+"\r\n"
+package("mesa.zip", {folder+"road.ter":ter, folder+"info.json":'{"title":"Mesa"}',
+        folder+"sign.dae":sign, folder+"items.level.json":"\n".join(map(json.dumps,scene))})
+package("bad_ter.zip", {folder+"road.ter":ter[:12]})

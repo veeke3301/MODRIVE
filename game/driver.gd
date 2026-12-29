@@ -10,6 +10,7 @@ var steer_angle := 0.0
 var speed := 0.0
 var brake := false
 var camera_mode := 0
+var streamed_map
 var fall_limit:=-35.0
 var outer_near:=.12
 var engine:AudioStreamPlayer
@@ -53,6 +54,7 @@ func setup(car: Node3D, cam: Camera3D, spawn:Transform3D, cabin:Node3D=null) -> 
 
 func reset() -> void:
 	transform = spawn_pose
+	if streamed_map: streamed_map.sync_car()
 	speed = 0.0
 	steer_angle = 0.0
 	velocity = Vector3.ZERO
