@@ -364,3 +364,8 @@ sign = (sign[:start]+'<node><instance_node url="#template"/></node>'+sign[end:])
 package("mesa.zip", {folder+"road.ter":ter, folder+"info.json":'{"title":"Mesa"}',
         folder+"sign.dae":sign, folder+"items.level.json":"\n".join(map(json.dumps,scene))})
 package("bad_ter.zip", {folder+"road.ter":ter[:12]})
+
+# A miniature +Z-forward vehicle with named front and rear groups.
+(OUT/'small_gt.glb').write_bytes(glb(.4,.55,.72, scenes=[dict(nodes=[0,1])],
+    nodes=[dict(name='wheel_FL', mesh=0, translation=[0,0,.2]),
+           dict(name='wheel_RL', mesh=0, translation=[0,0,-.2])]))

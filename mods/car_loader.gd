@@ -14,6 +14,62 @@ static func cabin(label:String) -> bool:
 		if token in label.to_lower(): return true
 	return false
 
+# Bare GLBs have no MODRIVE axis/scale metadata. Prefer axle names, then the
+# height of the two ends of a low car. Leave ambiguous profiles untouched.
+static func backwards(root:Node3D,box:AABB) -> bool:
+	var front:=[]
+	var rear:=[]
+	for part in root.get_children():
+		var wheel:=wheel_id(part.name)
+		if wheel:
+			var center:Vector3=root.transform*part.transform*part.get_aabb().get_center()
+			if wheel.begins_with("f"): front.append(center.z)
+			else: rear.append(center.z)
+	if front and rear: return front.min()>rear.max()
+	if box.size.y>box.size.x*.95: return false
+	var high:=[-INF,-INF]
+	var counts:=[0,0]
+	var budget:=90000
+	for part in root.get_children():
+		var pose:Transform3D=root.transform*part.transform
+		for i in part.mesh.get_surface_count():
+			var n:int=part.mesh.surface_get_array_len(i)
+			if n<=0 or n>300000 or budget<=0: continue
+			var vertices:PackedVector3Array=part.mesh.surface_get_arrays(i)[Mesh.ARRAY_VERTEX]
+			for k in range(0,n,maxi(1,n/10000)):
+				var p:Vector3=pose*vertices[k]
+				budget-=1
+				var z:=(p.z-box.position.z)/box.size.z
+				if z<.12 or z>.88:
+					var end:=int(z>.5)
+					high[end]=maxf(high[end],p.y)
+					counts[end]+=1
+				if budget<=0: break
+	return mini(counts[0],counts[1])>=12 and high[0]-high[1]>.22*box.size.y
+
+func align_glb(root:Node3D,report) -> void:
+	var box:=Placement.bounds(root)
+	if box.size.length()>22.0:
+		for unit in [.01,.001]:
+			var length:float=box.size.length()*unit
+			if length<1.0 or length>12.0: continue
+			root.scale*=unit
+			box=Placement.bounds(root)
+			report.warn("Предполагаемые единицы GLB · %s. Проверьте габариты." % ("см" if unit==.01 else "мм"))
+			break
+	var length:=maxf(box.size.z,box.size.x)
+	var width:=minf(box.size.z,box.size.x)
+	if length<.025 or width<length*.28 or width>length*.7 or box.size.y<width*.34 or box.size.y>width*1.35: return
+	if box.size.x>box.size.z:
+		root.rotate_y(PI*.5)
+		box=Placement.bounds(root)
+	var turn:=backwards(root,box)
+	if turn: root.rotate_y(PI)
+	if length<2.35:
+		root.scale*=4.5/length
+		report.warn("Малая модель GLB · длина принята за 4,5 м. Масштаб можно изменить.")
+	if turn: report.warn("Нос машины развёрнут по направлению движения. Угол можно изменить.")
+
 func prepare(root:Node3D, manifest:Dictionary, report, auto_units:=false, adjustment:=Placement.DEFAULT) -> Node3D:
 	var pivot := Node3D.new()
 	pivot.add_child(root)
@@ -34,6 +90,8 @@ func prepare(root:Node3D, manifest:Dictionary, report, auto_units:=false, adjust
 		if not manifest.has("yaw") and raw.size.x>raw.size.z*1.6 and raw.size.y>raw.size.z:
 			# A shallow dashboard sits ahead of the driver, facing the seat.
 			pivot.set_meta("dashboard_only",true)
+	if auto_units and manifest.type=="car" and not manifest.has("scale") and not manifest.has("yaw"):
+		align_glb(root,report)
 	root.basis=change.basis*root.basis
 	var bounds := AABB()
 	var first := true
@@ -45,18 +103,6 @@ func prepare(root:Node3D, manifest:Dictionary, report, auto_units:=false, adjust
 		if id: wheels[id]=wheels[id].merge(world_box) if wheels.has(id) else world_box
 		bounds = world_box if first else bounds.merge(world_box)
 		first = false
-	# Only infer units for an unannotated, oversized car. Keep explicit scales.
-	if auto_units and manifest.type=="car" and adjustment[0]==1.0 and bounds.size.length()>22.0:
-		for unit in [0.01,0.001]:
-			var length:float=bounds.size.length()*unit
-			if length<1.0 or length>12.0: continue
-			root.scale*=unit
-			bounds=AABB(bounds.position*unit,bounds.size*unit)
-			for id in wheels:
-				var box:AABB=wheels[id]
-				wheels[id]=AABB(box.position*unit,box.size*unit)
-			report.warn("Предполагаемые единицы GLB · %s. Проверьте габариты." % ("см" if unit==0.01 else "мм"))
-			break
 	if bounds.size.length()<0.1 or bounds.size.length()>22.0:
 		report.fail("Проверьте масштаб автомобиля. Единица длины равна метру.")
 		pivot.free()

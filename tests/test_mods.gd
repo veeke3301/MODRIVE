@@ -464,3 +464,12 @@ func test_collection(dir:String) -> void:
 	expect(road and FileAccess.file_exists(folder.path_join(map_id+".terrain")),"regenerate terrain cache")
 	if road: road.free()
 	expect(Store.Storage.remove(store,[map_id])==1 and not FileAccess.file_exists(folder.path_join(map_id+".terrain")),"remove private terrain only")
+
+	var tiny:=store.install(dir.path_join("small_gt.glb"),"car")
+	var gt:=store.load_mod(tiny) if tiny else null
+	expect(gt and is_equal_approx(gt.get_meta("extent").z,4.5) and gt.get_meta("wheel_centers").fl.z<0,"small GLB vehicle faces forward in metres")
+	if gt: gt.free()
+	expect(store.set_adjustment(tiny,[1.1,0,0,0,0,180,0]),"manual corrections after automatic alignment")
+	gt=store.load_mod(tiny) if tiny else null
+	expect(gt and is_equal_approx(gt.get_meta("extent").z,4.95) and gt.get_meta("wheel_centers").fl.z>0,"manual yaw and scale take precedence")
+	if gt: gt.free()
