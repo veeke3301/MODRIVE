@@ -39,7 +39,12 @@ func parse(data:PackedByteArray) -> Dictionary:
 				if stack.size()==1 or xml.get_node_name().get_slice(":",xml.get_node_name().count(":"))!=top.tag: return {}
 				stack.pop_back()
 			XMLParser.NODE_TEXT, XMLParser.NODE_CDATA:
-				if stack.size()>1 and top.tag in ["float_array","p","vcount","matrix","translate","rotate","scale","up_axis","color","init_from","source"]:
+				if stack.size()>1 and top.tag in ["float_array","p","vcount"]:
+					var part:=parse_numbers(xml.get_node_data())
+					if report.error: return {}
+					if top.has("values_array"): top.values_array.append_array(part)
+					else: top["values_array"]=part
+				elif stack.size()>1 and top.tag in ["matrix","translate","rotate","scale","up_axis","color","init_from","source"]:
 					top.text+=xml.get_node_data()
 			XMLParser.NODE_UNKNOWN:
 				if "DOCTYPE" in xml.get_node_name().to_upper() or "ENTITY" in xml.get_node_name().to_upper(): return {}
@@ -63,13 +68,32 @@ func attr(n:Dictionary,key:String,fallback:="") -> String:
 func value(n:Dictionary,tag:String) -> String:
 	return child(n,tag).get("text","").strip_edges()
 
-func numbers(n:Dictionary) -> PackedFloat64Array:
-	var s:String=n.get("text","")
-	if s.is_empty() or s.length()>floats_left*20: return PackedFloat64Array()
-	var array:=s.replace("\n"," ").replace("\t"," ").replace("\r"," ").split_floats(" ",false)
-	floats_left-=array.size()
-	if floats_left<0: return PackedFloat64Array()
-	return array
+# Store large XML numeric sections as compact arrays. UTF-32 text from one
+# element can be released before the parser moves to the next element.
+func parse_numbers(text:String) -> PackedFloat32Array:
+	var result:=PackedFloat32Array()
+	var offset:=0
+	while offset<text.length():
+		if pack.job.cancelled(): return PackedFloat32Array()
+		var end:=mini(offset+65536,text.length())
+		if end<text.length():
+			while end>offset and text.unicode_at(end)>32: end-=1
+			if end==offset:
+				report.fail("Слишком длинное число в DAE · "+file)
+				return PackedFloat32Array()
+		var chunk:=text.substr(offset,end-offset).replace("\n"," ").replace("\t"," ").replace("\r"," ")
+		var values:=chunk.split_floats(" ",false)
+		floats_left-=values.size()
+		if floats_left<0:
+			report.fail("Недостаточно памяти для числовых массивов DAE · "+file)
+			return PackedFloat32Array()
+		result.append_array(PackedFloat32Array(Array(values)))
+		offset=end
+	return result
+
+func numbers(n:Dictionary) -> PackedFloat32Array:
+	if n.has("values_array"): return n.values_array
+	return parse_numbers(n.get("text",""))
 
 func read(source, output, settings, path:String) -> bool:
 	pack=source
@@ -77,9 +101,12 @@ func read(source, output, settings, path:String) -> bool:
 	config=settings
 	report=pack.report
 	file=path
-	# XML text, number arrays and the indexed vertex table coexist during parsing.
-	floats_left=mini(24000000,pack.job.budget/12)
-	var root:=parse(pack.bytes(file,pack.job.budget/3))
+	# One bounded input entry. The parser drops text as it packs each numeric array.
+	floats_left=mini(24000000,pack.job.budget/6)
+	var raw:PackedByteArray=pack.bytes(file)
+	if raw.is_empty(): return report.fail("Пустой файл DAE · "+file)
+	var root:=parse(raw)
+	raw=PackedByteArray()
 	if root.get("tag")!="COLLADA": return report.fail("Неверный или слишком сложный XML COLLADA · "+file)
 	var asset:=child(root,"asset")
 	var unit:=attr(child(asset,"unit"),"meter","1").to_float()
@@ -162,9 +189,17 @@ func visit(n:Dictionary, pose:Transform3D) -> bool:
 	return true
 
 func mesh(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary) -> bool:
-	if config.transforms.has(label.to_lower()):
-		var offset:Transform3D=config.transforms[label.to_lower()]
-		pose=basis*offset*basis.affine_inverse()*pose
+	# JBeam translations are already in metres, including on centimetre DAE exports.
+	var copies:Array=config.transforms.get(label.to_lower(),[])
+	if not copies: return mesh_copy(geo,label,pose,bindings)
+	var axes:=Transform3D(basis.basis.orthonormalized(),Vector3.ZERO)
+	for i in copies.size():
+		var offset:Transform3D=copies[i]
+		var instance_name:=label if copies.size()==1 else label+"_"+str(i)
+		if not mesh_copy(geo,instance_name,axes*offset*axes.inverse()*pose,bindings): return false
+	return true
+
+func mesh_copy(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary) -> bool:
 	if not pose.is_finite() or absf(pose.basis.determinant())<1.0e-14:
 		return report.fail("Вырожденная матрица DAE · "+label)
 	var data:=child(geo,"mesh")
@@ -212,6 +247,8 @@ func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary
 	if not inputs.has("POSITION"): return false
 	var refs:=numbers(child(block,"p"))
 	if refs.is_empty() or refs.size()%size or refs.size()/size>6000000: return false
+	for index in refs:
+		if not is_finite(index) or index<0 or index>=16777216 or index!=floorf(index): return false
 	var poly:=numbers(child(block,"vcount"))
 	if block.tag=="polylist" and poly.is_empty(): return false
 	var count:=attr(block,"count").to_int()
@@ -229,6 +266,7 @@ func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary
 	var flip:=pose.basis.determinant()<0
 	for face in count:
 		if face%2048==0 and pack.job.cancelled(): return false
+		if poly and (not is_finite(poly[face]) or poly[face]!=floorf(poly[face])): return false
 		var n:=int(poly[face]) if poly else 3
 		if n<3 or n>4096 or start+n*size>refs.size(): return false
 		var first:=0

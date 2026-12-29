@@ -8,12 +8,13 @@ var doc := {"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[]}],"nodes":
 	"materials":[],"buffers":[],"bufferViews":[],"accessors":[],"images":[],"textures":[]}
 var materials := {}
 var textures := {}
-var pixels := 0
+var image_limits
 var elements := 0
 
 func _init(source) -> void:
 	pack=source
 	report=source.report
+	image_limits=Textures.new(source.job)
 
 func view(bytes:PackedByteArray) -> int:
 	while binary.size()%4: binary.append(0)
@@ -24,6 +25,31 @@ func view(bytes:PackedByteArray) -> int:
 func accessor(bytes:PackedByteArray, count:int, kind:String, component:=5126) -> int:
 	doc.accessors.append({"bufferView":view(bytes),"componentType":component,"count":count,"type":kind})
 	return doc.accessors.size()-1
+
+# Some exporters stop the block-compressed mip chain at 4x4. Decode the
+# full-resolution level on its own. Godot builds fresh mipmaps on upload.
+static func base_dds(raw:PackedByteArray, dims:Vector2i) -> PackedByteArray:
+	var fourcc:=raw.decode_u32(84)
+	var start:=128
+	var block:=0
+	match fourcc:
+		0x31545844,0x31495441,0x55344342: block=8 # DXT1, ATI1, BC4U
+		0x33545844,0x35545844,0x32495441,0x55354342: block=16
+		0x30315844:
+			if raw.size()<148 or raw.decode_u32(132)!=3 or raw.decode_u32(136)&4 or raw.decode_u32(140)!=1: return PackedByteArray()
+			start=148
+			match raw.decode_u32(128):
+				71,72,80,81: block=8
+				74,75,77,78,83,84,95,96,98,99: block=16
+	if not block: return raw
+	var end:=start+((dims.x+3)/4)*((dims.y+3)/4)*block
+	if end>raw.size(): return PackedByteArray()
+	var base:=raw.slice(0,end)
+	base.encode_u32(8,(base.decode_u32(8)&~0x20008)|0x80000)
+	base.encode_u32(20,end-start)
+	base.encode_u32(28,1)
+	base.encode_u32(108,0x1000)
+	return base
 
 func image(key:String, raw:PackedByteArray) -> int:
 	if textures.has(key): return textures[key]
@@ -38,13 +64,17 @@ func image(key:String, raw:PackedByteArray) -> int:
 	if dims.x<=0 or dims.y<=0 or dims.x>Textures.LIMIT or dims.y>Textures.LIMIT:
 		report.warn("Не читается 2D-текстура · "+key)
 		return -1
-	if pixels+dims.x*dims.y>Textures.pixel_budget() or doc.images.size()>=256:
+	if not image_limits.can_decode(dims) or doc.images.size()>=256:
 		report.warn("Исчерпан бюджет текстур · "+key)
 		return -1
 	var pic:=Image.new()
 	var result:int
 	if dds:
-		result=pic.load_dds_from_buffer(raw)
+		var level:=base_dds(raw,dims)
+		if level.is_empty():
+			report.warn("Повреждён базовый слой DDS · "+key)
+			return -1
+		result=pic.load_dds_from_buffer(level)
 		if result==OK and pic.is_compressed(): result=pic.decompress()
 	else:
 		result=pic.load_png_from_buffer(raw) if raw[0]==137 else pic.load_jpg_from_buffer(raw)
@@ -57,7 +87,6 @@ func image(key:String, raw:PackedByteArray) -> int:
 	if raw.is_empty() or binary.size()+raw.size()>pack.job.budget:
 		report.warn("Не хватает памяти для текстуры · "+key)
 		return -1
-	pixels+=dims.x*dims.y
 	var idx:int=doc.images.size()
 	doc.images.append({"bufferView":view(raw),"mimeType":"image/png" if raw[0]==137 else "image/jpeg"})
 	doc.textures.append({"source":idx})

@@ -1,19 +1,32 @@
 extends RefCounted
-const LIMIT := 4096
+const LIMIT := 8192
 const Job = preload("res://mods/import_job.gd")
-var limit_pixels := pixel_budget()
+var job
+var pixels:=0
+var limit_pixels:int
+var decode_pixels:int
 
-static func pixel_budget() -> int:
-	return clampi(Job.memory_budget()/8,2*1048576,96*1048576)
+func _init(task=null) -> void:
+	job=task if task else Job.new()
+	# The persistent budget covers RGBA and mip levels. Only one larger
+	# source image is decoded at a time when adaptation is necessary.
+	limit_pixels=clampi(job.budget/6,1048576,96*1048576)
+	decode_pixels=mini(LIMIT*LIMIT,job.budget/3)
 
-var pixels := 0
+static func reduce(dims:Vector2i) -> Vector2i:
+	return Vector2i(maxi(1,dims.x/2),maxi(1,dims.y/2))
 
-func reserve(data: PackedByteArray, report) -> bool:
-	var dims := dimensions(data)
-	if dims.x < 1 or dims.y < 1 or dims.x > LIMIT or dims.y > LIMIT:
-		return report.fail("Нужна текстура PNG/JPEG до 4096 × 4096.")
-	pixels += dims.x * dims.y
-	return pixels <= limit_pixels or report.fail("Не хватает памяти для текстур модели.")
+static func valid_size(dims:Vector2i) -> bool:
+	return dims.x>0 and dims.y>0 and dims.x<=16384 and dims.y<=16384
+
+func can_decode(dims:Vector2i) -> bool:
+	return valid_size(dims) and dims.x<=LIMIT and dims.y<=LIMIT and dims.x*dims.y<=decode_pixels
+
+static func decode(data:PackedByteArray,dims:Vector2i) -> Image:
+	var pic:=Image.new()
+	var result:=pic.load_png_from_buffer(data) if data[0]==137 else pic.load_jpg_from_buffer(data)
+	if result!=OK or pic.get_size()!=dims: return null
+	return pic
 
 static func be16(data: PackedByteArray, k: int) -> int:
 	return data[k]*256 + data[k+1]
@@ -36,11 +49,22 @@ static func dimensions(data: PackedByteArray) -> Vector2i:
 	return Vector2i.ZERO
 
 func convert(data: PackedByteArray, report) -> Texture2D:
-	if not reserve(data,report): return null
-	var image := Image.new()
-	var result := image.load_png_from_buffer(data) if data[0] == 137 else image.load_jpg_from_buffer(data)
-	if result != OK:
+	var dims:=dimensions(data)
+	if not valid_size(dims):
+		report.fail("Повреждён заголовок PNG/JPEG.")
+		return null
+	if not can_decode(dims) or pixels>=limit_pixels:
+		report.warn("Текстура пропущена из-за нехватки памяти.")
+		return null
+	var pic:=decode(data,dims)
+	if not pic:
 		report.fail("Повреждённая текстура PNG/JPEG.")
 		return null
-	image.generate_mipmaps()
-	return ImageTexture.create_from_image(image)
+	var target:=dims
+	while target.x*target.y>limit_pixels-pixels: target=reduce(target)
+	if target!=dims:
+		pic.resize(target.x,target.y,Image.INTERPOLATE_BILINEAR)
+		report.warn("Разрешение внешней текстуры адаптировано под доступную память.")
+	pixels+=target.x*target.y
+	pic.generate_mipmaps()
+	return ImageTexture.create_from_image(pic)

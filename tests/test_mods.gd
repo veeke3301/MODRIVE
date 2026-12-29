@@ -179,8 +179,15 @@ func test_import_pipeline(dir:String) -> void:
 	var store:=Store.new(dir.path_join("inbox"))
 	var job:=Store.Job.new()
 	expect(not job.fits_disk(job.RESERVE+10,11) and job.fits_disk(job.RESERVE+10,10),"disk reserve")
-	for file in ["link.zip","ambiguous.zip","headers.zip","bomb.zip"]:
+	for file in ["link.zip","ambiguous.zip","headers.zip","bomb.zip","bad_length.zip"]:
 		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,"reject "+file)
+	# Godot logs an engine error for the deliberately invalid zlib trailer.
+	# Capture the returned error and require the specific CRC diagnostic.
+	var printing:=Engine.print_error_messages
+	Engine.print_error_messages=false
+	var corrupt:=store.install(dir.path_join("bad_crc.zip"),"car")
+	Engine.print_error_messages=printing
+	expect(not corrupt and "CRC" in store.last_report.error and store.catalog.is_empty(),"CRC mismatch prevents install")
 	var diagnostics:=Store.Report.new()
 	var zip:=Store.Pack.Archive.new()
 	var file:=dir.path_join("payload.zip")
@@ -200,6 +207,40 @@ func test_import_pipeline(dir:String) -> void:
 	expect(store.last_report.error.contains("отмен") and store.catalog.size()==2 and not FileAccess.file_exists(store.directory.path_join(".installing")),"cancel cleanup")
 	expect(await store.install_async(dir.path_join("mixed.zip"),"car",self)!="","retry after cancellation")
 
+	var high:=store.install(dir.path_join("uniform.zip"),"car")
+	expect(high and "скелета" in store.last_report.describe(),"valid >500:1 deflate stream")
+	var wide:=store.load_mod(high) if high else null
+	var paint=wide.get_child(0).get_child(0).get_active_material(0) if wide else null
+	expect(paint and paint.albedo_texture and paint.albedo_texture.get_width()==8192,"8K wide PNG on rigged GLB from ZIP")
+	if wide: wide.free()
+	var twins:=store.install(dir.path_join("twins.zip"),"car")
+	var model:=store.load_mod(twins) if twins else null
+	expect(model and model.get_child(0).get_child_count()==2 and is_equal_approx(model.get_meta("extent").x,1.8),"JBeam repeated flexbodies in metres over centimetre DAE")
+	if model: model.free()
+	for file_name in ["centimetres.glb","millimetres.glb"]:
+		id=store.install(dir.path_join(file_name),"car")
+		model=store.load_mod(id) if id else null
+		expect(model and model.get_meta("extent").is_equal_approx(Vector3(1.8,1.25,4)),"infer units "+file_name)
+		if model: model.free()
+	var path:=dir.path_join("rig.glb")
+	id=await store.install_async(path,"car",self)
+	expect(id and "скелета" in store.last_report.describe(),"accept rig and animation, explain static fallback")
+	if not id: return
+	expect(FileAccess.get_sha256(store.path_of(store.catalog[id]))==FileAccess.get_sha256(path),"rigged original intact")
+	var source:=FileAccess.get_file_as_bytes(path)
+	for size in [256,128,1]:
+		var report:=Store.Report.new()
+		var textures:=Store.Textures.new()
+		if size==128: textures.limit_pixels=128*128+64*64
+		if size==1: textures.decode_pixels=64*64
+		model=store.assets.decoders.glb.convert(source,report,textures)
+		expect(model and model.get_child_count()==1 and model.get_child(0) is MeshInstance3D,"static geometry only")
+		if not model: continue
+		var material=model.get_child(0).get_active_material(0)
+		expect(material and material.albedo_texture and material.albedo_texture.get_width()==size and material.emission_texture and material.emission_texture.get_width()==64,"fit large GLB texture, retain small texture · "+str(size))
+		model.free()
+	expect(source==FileAccess.get_file_as_bytes(path),"no in-place changes to GLB input")
+
 func test_native(dir:String) -> void:
 	var store:=Store.new(dir.path_join("native"))
 	for file in ["truncated.kn5","invalid.dae","unavailable.kn5","two_cars.zip"]:
@@ -211,13 +252,14 @@ func test_native(dir:String) -> void:
 	if wheel: wheel.free()
 	var partial:=store.install(dir.path_join("partial.zip"),"car")
 	expect(partial and "no-paint.dds" in store.last_report.describe() and "missing_exhaust" in store.last_report.describe(),"warn on optional missing texture and part")
+	expect("sfxBlend2D" in store.last_report.describe(),"diagnose unavailable engine blend")
 	for file in ["beam.zip","corsa.zip","direct.kn5","direct.dae"]:
 		var id:=await store.install_async(dir.path_join(file),"car",self)
 		var info:=store.last_report.describe()
 		print("Source ",file," ",id," ",info)
 		expect(not id.is_empty(),"install "+file+" "+info)
 		if not id: continue
-		var cache:=store.directory.path_join(id+".v1.glb")
+		var cache:=store.directory.path_join(id+".v2.glb")
 		expect(FileAccess.file_exists(cache) and FileAccess.get_sha256(store.path_of(store.catalog[id]))==FileAccess.get_sha256(dir.path_join(file)),"cache and original "+file)
 		if file=="corsa.zip": expect("BANK" in info and "ACD" in info,"diagnose unsupported resources")
 		store.scan()
@@ -230,7 +272,7 @@ func test_native(dir:String) -> void:
 			expect(car.get_meta("driver_position",Vector3.ZERO).is_equal_approx(Vector3(-.34,1.1,-.18)),"open INI driver eyes")
 		if file=="beam.zip":
 			expect(pieces.get_child_count()==2 and pieces.has_node("body_a") and not pieces.has_node("body_b"),"JBeam slot and PC choice")
-			expect(is_equal_approx(mat.metallic,0.2) and mat.albedo_texture!=null,"DDS baseColorMap and JSON")
+			expect(is_equal_approx(mat.metallic,0.2) and mat.albedo_texture and mat.albedo_texture.get_width()==16,"DDS baseColorMap and JSON")
 			expect(car.has_meta("engine_loop") and car.get_meta("engine_loop").loop_end==1024,"compatible PCM engine loop")
 		if file=="corsa.zip" or file.ends_with("kn5"):
 			expect(mat.albedo_texture!=null and is_equal_approx(mat.roughness,0.5),"KN5 embedded PNG and scalar")

@@ -23,6 +23,6 @@ func run() -> void:
 			count+=part.mesh.surface_get_array_index_len(i)
 			vertices+=part.mesh.surface_get_array_len(i)
 	print("vertices=",vertices," triangles=",count/3," install_ms=",installed-start,
-		" reload_ms=",Time.get_ticks_msec()-installed," cache_bytes=",FileAccess.get_size(store.directory.path_join(id+".v1.glb")))
+		" reload_ms=",Time.get_ticks_msec()-installed," cache_bytes=",FileAccess.get_size(store.directory.path_join(id+".v2.glb")))
 	car.free()
 	quit(0 if count==26*223*223*6 else 1)

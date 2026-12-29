@@ -25,21 +25,23 @@ func parse(file:String) -> Dictionary:
 	var text:String=pack.bytes(file).get_string_from_utf8().trim_prefix("\ufeff")
 	var json:=JSON.new()
 	if json.parse(text)!=OK:
-		# Remove comments outside strings. Some JBeam tables omit commas between rows.
-		var clean:=""
-		var count:=0
+		# JBeam permits omitted separators. Tokenize quoted strings and comments
+		# so their contents cannot create a delimiter or change a part name.
+		var tokens:=PackedStringArray()
 		var offset:=0
-		for hit in patterns.search_all(text):
-			count+=1
-			if count>120000 or pack.job.cancelled(): return {}
-			if hit.get_string().begins_with('"'): continue
-			clean+=text.substr(offset,hit.get_start()-offset)
+		var previous:=""
+		while offset<text.length():
+			if tokens.size()>450000 or pack.job.cancelled(): return {}
+			var hit:=patterns.search(text,offset)
+			if not hit or hit.get_start()!=offset: break
+			var token:=hit.get_string()
 			offset=hit.get_end()
-		clean+=text.substr(offset)
-		var adjacent:=RegEx.new()
-		adjacent.compile("\\]\\s*\\[")
-		clean=adjacent.sub(clean,"],[",true)
-		if json.parse(clean)!=OK:
+			if token.unicode_at(0)<=32 or token.begins_with("//") or token.begins_with("/*"): continue
+			if previous and previous not in ["[","{",":",","] and token not in ["]","}",":",","]:
+				tokens.append(",")
+			tokens.append(token)
+			previous=token
+		if offset!=text.length() or json.parse(" ".join(tokens).trim_suffix(","))!=OK:
 			report.warn("Не удалось разобрать "+file+" · строка "+str(json.get_error_line()))
 			return {}
 	return json.data if json.data is Dictionary else {}
@@ -50,7 +52,7 @@ func read(source, output) -> bool:
 	builder=output
 	remaining=mini(pack.job.budget/3,33554432)
 	patterns=RegEx.new()
-	patterns.compile('"[^"\\\\]*(?:\\\\.[^"\\\\]*)*"|//[^\\r\\n]*|/\\*(?s:.*?)\\*/')
+	patterns.compile('"[^"\\\\]*(?:\\\\.[^"\\\\]*)*"|//[^\\r\\n]*|/\\*(?s:.*?)\\*/|\\s+|[\\[\\]{}:,]|[^\\s"\\[\\]{}:,/]+')
 	var configs:=[]
 	var tables:=[]
 	var surfaces:=[]
@@ -104,13 +106,17 @@ func read(source, output) -> bool:
 				declared[name]=true
 				if not include: continue
 				keep[name]=true
-				if row.size()>2 and row[2] is Dictionary:
-					var op:Dictionary=row[2]
+				if row.size()>2 and row.back() is Dictionary:
+					var op:Dictionary=row.back()
 					var pos:=axis(op.get("pos"),Vector3.ZERO)
 					var rot:=axis(op.get("rot"),Vector3.ZERO)*(PI/180.0)
 					var scale:=axis(op.get("scale"),Vector3.ONE)
 					if scale.x*scale.y*scale.z!=0:
-						transforms[name]=Transform3D(Basis.from_euler(rot).scaled_local(scale),pos)
+						if not transforms.has(name): transforms[name]=[]
+						var placement:=Transform3D(Basis.from_euler(rot).scaled_local(scale),pos)
+						if placement in transforms[name]: continue
+						if transforms[name].size()>=64: return report.fail("Слишком много копий детали · "+name)
+						transforms[name].append(placement)
 	for id in selected:
 		if not found_parts.has(id): report.warn("Нет описания детали JBeam · "+str(id).left(96))
 	if tables and not declared: report.warn("Нет читаемых flexbodies. Использованы видимые сетки DAE.")

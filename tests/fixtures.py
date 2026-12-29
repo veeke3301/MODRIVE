@@ -14,12 +14,14 @@ def chunk(tag, data):
     return struct.pack('>I', len(data)) + tag + data + struct.pack('>I', zlib.crc32(tag+data))
 
 
-def png():
-    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
-            + chunk(b'IDAT', zlib.compress(b'\x00\x90\x46\x43')) + chunk(b'IEND', b''))
+def png(side=1, wide=False):
+    width = 8192 if wide and side == 256 else side
+    color = b'\x12\xe0\x08' if wide else b'\x90\x46\x43'
+    return (b'\x89PNG\r\n\x1a\n' + chunk(b'IHDR', struct.pack('>IIBBBBB', width, side, 8, 2, 0, 0, 0))
+            + chunk(b'IDAT', zlib.compress((b'\x00'+color*width)*side)) + chunk(b'IEND', b''))
 
 
-def glb(w, h, d, **extra):
+def glb(w, h, d, rig=False, padding=0, wide=False, **extra):
     pts = [(x*w, y*h, z*d) for y in (0, 1) for z in (-1, 1) for x in (-1, 1)]
     idx = [4, 6, 7, 4, 7, 5, 0, 1, 3, 0, 3, 2, 0, 2, 6, 0, 6, 4, 1, 5, 7, 1, 7, 3,
            0, 4, 5, 0, 5, 1, 2, 3, 7, 2, 7, 6]
@@ -31,6 +33,30 @@ def glb(w, h, d, **extra):
                accessors=[dict(bufferView=0, componentType=5126, count=8, type='VEC3',
                                min=[-w, 0, -d], max=[w, h, d]),
                           dict(bufferView=1, componentType=5123, count=36, type='SCALAR')])
+    if rig:
+        def add(data_bytes):
+            nonlocal data
+            doc["bufferViews"].append(dict(buffer=0, byteLength=len(data_bytes), byteOffset=len(data)))
+            data += data_bytes + bytes(-len(data_bytes) % 4)
+            return len(doc["bufferViews"])-1
+
+        prim = doc["meshes"][0]["primitives"][0]
+        prim["attributes"].update(JOINTS_0=2, WEIGHTS_0=3, TEXCOORD_0=6)
+        doc["accessors"].extend([
+            dict(bufferView=add(bytes(32)), componentType=5121, count=8, type="VEC4"),
+            dict(bufferView=add(struct.pack('<4f', 1, 0, 0, 0)*8), componentType=5126, count=8, type="VEC4"),
+            dict(bufferView=add(struct.pack('<2f', 0, 1)), componentType=5126, count=2, type="SCALAR", min=[0], max=[1]),
+            dict(bufferView=add(struct.pack('<6f', 0, 0, 0, 0, 1, 0)), componentType=5126, count=2, type="VEC3"),
+            dict(bufferView=add(struct.pack('<2f', .5, .5)*8), componentType=5126, count=8, type="VEC2")])
+        doc.update(nodes=[dict(mesh=0, skin=0), dict(name="joint")], scenes=[dict(nodes=[0, 1])],
+                   skins=[dict(joints=[1])], animations=[dict(samplers=[dict(input=4, output=5)],
+                   channels=[dict(sampler=0, target=dict(node=1, path="translation"))])],
+                   images=[dict(bufferView=add(png(n, wide)), mimeType="image/png") for n in (256, 64)],
+                   textures=[dict(source=i) for i in range(2)])
+        doc["materials"][0].update(pbrMetallicRoughness=dict(baseColorTexture=dict(index=0)),
+                                   emissiveTexture=dict(index=1), emissiveFactor=[1, 1, 1])
+    data += bytes(padding)
+    doc["buffers"][0]["byteLength"] = len(data)
     doc.update(extra)
     hdr = json.dumps(doc).encode()
     hdr += b' ' * (-len(hdr) % 4)
@@ -52,6 +78,9 @@ def mod(key, kind='car', files=None, **extra):
 
 car = glb(0.9, 1.25, 2.0)
 (OUT/'car.glb').write_bytes(car)
+(OUT/'rig.glb').write_bytes(glb(.9, 1.25, 2, rig=True))
+(OUT/'centimetres.glb').write_bytes(glb(90, 125, 200))
+(OUT/'millimetres.glb').write_bytes(glb(900, 1250, 2000))
 (OUT/'stride.glb').write_bytes(glb(1,1,1, bufferViews=[dict(buffer=0,byteLength=4),dict(buffer=0,byteLength=72)]))
 (OUT/'bad_ref.glb').write_bytes(glb(1,1,1,nodes=[dict(mesh=9)]))
 (OUT/'wrong_scene.glb').write_bytes(glb(1,1,1,scenes=[dict(nodes=[10000])]))
@@ -90,10 +119,10 @@ package('payload.zip', {'extra/large.bin': bytes(range(256))*2048})
 
 # Synthetic, self-contained files, without content extracted from commercial games.
 def dds():
-    # 4x4 solid BC1 block.
-    header = struct.pack('<7I', 124, 0x81007, 4, 4, 8, 0, 0) + bytes(44)
+    # Like some exported DDS files, the BC1 chain ends at 4x4.
+    header = struct.pack('<7I', 124, 0xa1007, 16, 16, 128, 0, 3) + bytes(44)
     header += struct.pack('<II4s', 32, 4, b'DXT1') + bytes(20)
-    return b'DDS ' + header + struct.pack('<I', 0x1000) + bytes(16) + struct.pack('<HHI', 0x07e0, 0, 0)
+    return b'DDS ' + header + struct.pack('<I', 0x401008) + bytes(16) + struct.pack('<HHI', 0x07e0, 0, 0)*21
 
 
 def dae(labels, w, h, z=0):
@@ -168,11 +197,25 @@ package('corsa.zip', {vehicle+'data/lods.ini':'[LOD_0]\nFILE=high.kn5\n[LOD_1]\n
 (OUT/'truncated.kn5').write_bytes(kn5()[:-1])
 (OUT/'invalid.dae').write_text(dae(['body'],.9,1).replace('<p>4','<p>9999'))
 (OUT/'unavailable.kn5').write_bytes(b'sc6969'+struct.pack('<II',6,1)+bytes(32))
-package('partial.zip', {beam+'body.dae':dae(['abc'],.9,1.25),beam+'basic.pc':'{"parts":{"exhaust":"missing_exhaust"}}',
+package('partial.zip', {beam+'body.dae':dae(['abc'],.9,1.25),beam+'idle.sfxBlend2D.json':'{}',beam+'basic.pc':'{"parts":{"exhaust":"missing_exhaust"}}',
         beam+'main.materials.json':'{"a":{"mapTo":"paint","Stages":[{"baseColorMap":"no-paint.dds"}]}}'})
 package('two_cars.zip',{'vehicles/a/a.dae':b'','vehicles/b/b.dae':b''})
 
-# Reject excessive expansion and disagreeing local/central headers before extraction.
+# A legitimate high ratio, an invalid signature, damaged CRC and dishonest sizes.
+package("uniform.zip", {"compressed.glb": glb(.9, 1.25, 2, rig=True, wide=True, padding=17*1048576)})
+with zipfile.ZipFile(OUT/"uniform.zip") as archive:
+    member = archive.infolist()[0]
+    assert member.file_size > 500*member.compress_size
+for name, offset1, offset2, value in [("bad_crc", 14, 16, 0), ("bad_length", 22, 24, 48)]:
+    data = bytearray((OUT/"uniform.zip").read_bytes())
+    for i in (offset1, data.index(b"PK\x01\x02")+offset2):
+        struct.pack_into("<I", data, i, value)
+    (OUT/(name+".zip")).write_bytes(data)
+package("twins.zip", {
+    beam+"body.dae": dae(["rim"], 10, 30).replace('meter="1"', 'meter="0.01"'),
+    beam+"body.jbeam": ('{"wheels":{"slotType":"main" /* optional commas */ "flexbodies":['
+                        '["rim", [], "", {"pos":{"x":-0.8}}] // left\n'
+                        '["rim", [], "", {"pos":{"x":0.8}}]]}}')})
 package("bomb.zip", {"compressed.glb": bytes(17*1048576)})
 header = bytearray((OUT/"mixed.zip").read_bytes())
 header[31] ^= 1

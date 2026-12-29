@@ -4,9 +4,11 @@ const LIMIT := 8 * 1048576
 
 func attach(car:Node3D, pack) -> void:
 	var bank:=false
+	var blend:=false
 	for path in pack.names:
 		var key:String=path.get_file().to_lower()
 		if key.ends_with(".bank"): bank=true
+		if key.ends_with(".sfxblend2d.json"): blend=true
 		if key.ends_with(".acd"): pack.report.warn("Данные ACD пропущены.")
 		if key.get_basename() not in ["engine","engine_loop","engine_idle"] or key.get_extension() not in ["wav","ogg"]: continue
 		if pack.byte_size(path)>LIMIT:
@@ -24,6 +26,7 @@ func attach(car:Node3D, pack) -> void:
 			car.set_meta("engine_loop",clip)
 			return
 		pack.report.warn("Не читается звук двигателя · "+path)
+	if blend: pack.report.warn("Сведение звука sfxBlend2D пока недоступно. Нет отдельного цикла двигателя.")
 	if bank: pack.report.warn("Звук FMOD BANK недоступен. Двигатель без звука.")
 
 func pcm(bytes:PackedByteArray) -> AudioStreamWAV:

@@ -2,7 +2,9 @@ extends RefCounted
 const MAX_ELEMENTS := 12000000
 
 func decode(data: PackedByteArray, report, textures) -> Variant:
-	if not preflight(data,report,textures): return null
+	var plan:={}
+	if not preflight(data,report,textures,plan): return null
+	if plan.rewrite: data=rebuild(data,plan)
 	var doc := GLTFDocument.new()
 	var state := GLTFState.new()
 	state.create_animations = false
@@ -74,7 +76,110 @@ static func fits_mesh(part:Dictionary,j:Dictionary) -> bool:
 	var indices:Dictionary=list[int(part.indices)]
 	return indices.type=="SCALAR" and int(indices.componentType) in [5121,5123,5125] and int(indices.count)%3==0
 
-func preflight(data: PackedByteArray, report, textures) -> bool:
+# Freeze optional motion in a private GLB header. Keep mesh transforms and
+# original vertex/index data. No animation players or joints reach the scene.
+func static_geometry(j:Dictionary, report) -> bool:
+	var changed:bool=j.has("animations") or j.has("skins")
+	j.erase("animations")
+	j.erase("skins")
+	for node in j.get("nodes",[]):
+		for key in ["skin","weights"]:
+			if node.erase(key): changed=true
+	for mesh in j.get("meshes",[]):
+		if mesh.erase("weights"): changed=true
+		for part in mesh.primitives:
+			if part.erase("targets"): changed=true
+			for key in part.attributes.keys():
+				if key.begins_with("JOINTS_") or key.begins_with("WEIGHTS_"):
+					part.attributes.erase(key)
+					changed=true
+	if changed: report.warn("Загружена исходная форма модели без воспроизведения скелета, анимаций и морфинга.")
+	return changed
+
+func plan_images(j:Dictionary, spans:Array, data:PackedByteArray, textures, report, plan:Dictionary) -> bool:
+	var sizes:Array[Vector2i]=[]
+	var targets:Array[Vector2i]=[]
+	var total:=0
+	var work:=0
+	for img in j.get("images",[]):
+		if img.has("uri") or not index_ok(img.get("bufferView"),spans.size()) or img.get("mimeType") not in ["image/png","image/jpeg"]:
+			return report.fail("Нужны встроенные PNG/JPEG без внешних ссылок.")
+		var span:Vector2i=spans[int(img.bufferView)]
+		var dims:Vector2i=textures.dimensions(data.slice(span.x,mini(span.y,span.x+1048576)))
+		if not textures.valid_size(dims): return report.fail("Неверный заголовок изображения GLB · "+str(sizes.size()+1))
+		sizes.append(dims)
+		var area:=dims.x*dims.y
+		var target:=Vector2i.ZERO
+		if textures.can_decode(dims) and work+area<=textures.job.budget*2:
+			work+=area
+			target=dims
+		total+=maxi(1,target.x*target.y)
+		targets.append(target)
+	# Fit the largest maps first. Keep small details at their original resolution.
+	var left:int=textures.limit_pixels-textures.pixels
+	if targets.size()>left: return report.fail("Нет памяти даже для минимальных текстур GLB.")
+	while total>left:
+		var big:=-1
+		var area:=1
+		for i in targets.size():
+			var n:=targets[i].x*targets[i].y
+			if n>area:
+				big=i
+				area=n
+		if big<0: return report.fail("Недостаточно памяти для текстур GLB.")
+		targets[big]=textures.reduce(targets[big])
+		total-=area-targets[big].x*targets[big].y
+	# Avoid overwriting bytes that a second accessor or image can also reference.
+	var extra:=PackedByteArray()
+	var resized:=0
+	var skipped:=0
+	for i in targets.size():
+		if textures.job.cancelled(): return report.fail("Импорт отменён.")
+		if targets[i]==sizes[i]: continue
+		var img:Dictionary=j.images[i]
+		var span:Vector2i=spans[int(img.bufferView)]
+		var target:=targets[i]
+		var pic:Image
+		if target!=Vector2i.ZERO:
+			pic=textures.decode(data.slice(span.x,span.y),sizes[i])
+			if not pic: return report.fail("Не удалось прочитать изображение GLB · "+str(i+1))
+			pic.resize(target.x,target.y,Image.INTERPOLATE_BILINEAR)
+			resized+=1
+		else:
+			# Never pass an unsafe declared size to the native image decoder.
+			pic=Image.create_empty(1,1,false,Image.FORMAT_RGBA8)
+			pic.fill(Color.WHITE)
+			skipped+=1
+		var png:=pic.save_png_to_buffer()
+		if png.is_empty() or extra.size()+png.size()>textures.job.budget/2:
+			return report.fail("Недостаточно памяти для адаптированных текстур GLB.")
+		img["mimeType"]="image/png"
+		img["bufferView"]=j.bufferViews.size()
+		j.bufferViews.append({"buffer":0,"byteOffset":plan.bin_size+extra.size(),"byteLength":png.size()})
+		extra.append_array(png)
+		while extra.size()%4: extra.append(0)
+	if resized: report.warn("Для доступной памяти уменьшено текстур · %d. Оригиналы сохранены." % resized)
+	if skipped: report.warn("Текстуры сверх лимита декодирования заменены нейтральными · %d." % skipped)
+	textures.pixels+=total
+	plan["extra"]=extra
+	return true
+
+func rebuild(data:PackedByteArray,plan:Dictionary) -> PackedByteArray:
+	var j:Dictionary=plan.doc
+	var extra:PackedByteArray=plan.extra
+	var size:int=plan.bin_size+extra.size()
+	j.buffers[0].byteLength=size
+	var json:=JSON.stringify(j,"",false,true).to_utf8_buffer()
+	while json.size()%4: json.append(32)
+	var out:=PackedInt32Array([0x46546c67,2,28+json.size()+size,json.size(),0x4e4f534a]).to_byte_array()
+	out.append_array(json)
+	out.append_array(PackedInt32Array([size,0x004e4942]).to_byte_array())
+	for p in range(data.size()-int(plan.bin_size),data.size(),1048576):
+		out.append_array(data.slice(p,mini(p+1048576,data.size())))
+	out.append_array(extra)
+	return out
+
+func preflight(data: PackedByteArray, report, textures, plan:Dictionary) -> bool:
 	if data.size()<32 or data.decode_u32(0)!=0x46546c67 or data.decode_u32(4)!=2 or data.decode_u32(8)!=data.size() or data.decode_u32(16)!=0x4e4f534a:
 		return report.fail("Ожидается бинарный glTF 2.0 (.glb).")
 	var end := data.decode_u32(12)+20
@@ -88,8 +193,8 @@ func preflight(data: PackedByteArray, report, textures) -> bool:
 			if not entry is Dictionary: return report.fail("Повреждён раздел GLB · "+key)
 	if not j.get("asset") is Dictionary or j.asset.get("version")!="2.0" or j.get("buffers",[]).size()!=1 or j.buffers[0].has("uri"):
 		return report.fail("Нужен автономный GLB 2.0 без внешних буферов.")
-	if not j.get("animations",[]) == [] or not j.get("skins",[]) == []:
-		return report.fail("Поддерживаются только статические модели. Экспортируйте GLB без скелета и анимаций.")
+	if not j.get("animations",[]) is Array or not j.get("skins",[]) is Array:
+		return report.fail("Повреждены разделы анимации GLB.")
 	if not j.get("extensionsRequired",[]) == []: return report.fail("Экспортируйте GLB без обязательных расширений и сжатия.")
 	if j.get("nodes",[]).size()>2048 or j.get("images",[]).size()>256 or j.get("meshes",[]).size()>2048:
 		return report.fail("Слишком много объектов или текстур в GLB.")
@@ -108,11 +213,6 @@ func preflight(data: PackedByteArray, report, textures) -> bool:
 		spans.append(Vector2i(end+8+int(pos),end+8+int(pos+length)))
 	for acc in j.get("accessors",[]):
 		if not fits_accessor(acc,j,spans): return report.fail("Атрибут GLB выходит за границы буфера.")
-	for img in j.get("images",[]):
-		if img.has("uri") or not index_ok(img.get("bufferView"),spans.size()) or img.get("mimeType") not in ["image/png","image/jpeg"]:
-			return report.fail("Не найдена встроенная текстура. Упакуйте PNG/JPEG в GLB.")
-		var span:Vector2i = spans[int(img.bufferView)]
-		if not textures.reserve(data.slice(span.x,span.y),report): return false
 	for tex in j.get("textures",[]):
 		if not index_ok(tex.get("source"),j.get("images",[]).size()): return report.fail("Не найдено изображение GLB.")
 	if not index_ok(j.get("scene",0),j.get("scenes",[]).size()): return report.fail("Не указана сцена GLB.")
@@ -140,9 +240,14 @@ func preflight(data: PackedByteArray, report, textures) -> bool:
 	for mesh in j.get("meshes",[]):
 		if not mesh.get("primitives") is Array: return report.fail("В GLB нет сетки.")
 		for part in mesh.primitives:
-			if not part is Dictionary or part.get("mode",4)!=4 or part.has("extensions") or part.has("targets"):
-				return report.fail("Нужна статическая треугольная сетка без Draco и морфинга.")
+			if not part is Dictionary or part.get("mode",4)!=4 or part.has("extensions"):
+				return report.fail("Нужна треугольная сетка без сжатия Draco.")
 			if not fits_mesh(part,j): return report.fail("Повреждены атрибуты или индексы GLB.")
 			if not part.has("material"): report.warn("Для поверхностей без материала применён нейтральный PBR.")
 			elif not index_ok(part.material,j.get("materials",[]).size()): return report.fail("GLB ссылается на отсутствующий материал.")
+	plan["doc"]=j
+	plan["bin_size"]=data.size()-end-8
+	if plan.bin_size%4: return report.fail("Некорректное выравнивание BIN.")
+	if not plan_images(j,spans,data,textures,report,plan): return false
+	plan["rewrite"]=static_geometry(j,report) or not plan.extra.is_empty()
 	return true

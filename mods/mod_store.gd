@@ -76,10 +76,13 @@ func load_mod(id:String) -> Node3D:
 
 func instantiate(pack, report, prepared:Dictionary={}) -> Node3D:
 	var m:Dictionary = pack.manifest
-	var textures = prepared.get("textures",Textures.new())
+	var textures = prepared.get("textures",Textures.new(pack.job))
 	if m.type=="library":
 		for f in pack.names:
-			if f.get_extension().to_lower() in ["png","jpg","jpeg"] and not textures.convert(pack.bytes(f),report): return null
+			if f.get_extension().to_lower() in ["png","jpg","jpeg"]:
+				textures.pixels=0 # Library validation does not keep each decoded image.
+				textures.convert(pack.bytes(f),report)
+				if report.error: return null
 		return Node3D.new()
 	var root:Node3D
 	if prepared.has("state"):
@@ -98,7 +101,11 @@ func instantiate(pack, report, prepared:Dictionary={}) -> Node3D:
 	if report.error:
 		root.free()
 		return null
-	var ready:Node3D=loaders[m.type].prepare(root,m,report)
+	var ready:Node3D
+	if m.type=="car":
+		ready=loaders.car.prepare(root,m,report,not pack.native and not pack.models.is_empty())
+	else:
+		ready=loaders[m.type].prepare(root,m,report)
 	if ready and m.type=="car" and pack.zip:
 		var eye=pack.driver_position()
 		if eye is Vector3:
@@ -152,7 +159,7 @@ func prepare(source:String, kind:String, task) -> Dictionary:
 			if not vehicle.stage(directory.path_join(".converting"),bytes,pack): return result
 		if bytes.is_empty() or report.error or task.cancelled(): return result
 		task.step("Геометрия и материалы",78)
-		var textures:=Textures.new()
+		var textures:=Textures.new(task)
 		result["textures"]=textures
 		result["state"]=assets.decoders.glb.decode(bytes,report,textures)
 		if not result.state: return result

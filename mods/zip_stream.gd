@@ -124,8 +124,14 @@ func read(name:String, cap:int) -> PackedByteArray:
 	var empty := PackedByteArray()
 	if not entries.has(name): return empty
 	var entry:Dictionary=entries[name]
-	if entry.size>mini(cap,job.budget) or entry.bytes>job.budget*2 or (entry.size>16*1048576 and entry.size>entry.bytes*500):
-		report.fail("Слишком большой объём данных или степень сжатия · "+name)
+	# A uniform texture may be extremely compressible. Bound actual output, not
+	# ratios. The consumer, the per-file allowance and the session all have limits.
+	var ceiling:=mini(cap,job.budget)
+	if entry.size>ceiling:
+		report.fail("Размер %.1f МиБ превышает доступные %.1f МиБ · %s" % [entry.size/1048576.0,ceiling/1048576.0,name])
+		return empty
+	if entry.bytes>job.budget*2:
+		report.fail("Слишком большой объём входных данных ZIP · "+name)
 		return empty
 	if entry.size>job.budget*4-expanded_total:
 		report.fail("Суммарный объём извлекаемых ресурсов превышает бюджет · "+name)
@@ -175,7 +181,16 @@ func read(name:String, cap:int) -> PackedByteArray:
 				report.fail("Повреждены данные, CRC или размер · "+name)
 				return empty
 			used+=ret[1]
-			if avail: out.append_array(stream.get_data(avail)[1])
+			if avail:
+				var decoded:=stream.get_data(avail)
+				if decoded[0]!=OK or decoded[1].size()!=avail:
+					report.fail("Распаковка прервана · "+name)
+					return empty
+				out.append_array(decoded[1])
+				if out.size()>=12 and out.size()-avail<12 and name.get_extension().to_lower()=="glb":
+					if out.decode_u32(0)!=0x46546c67 or out.decode_u32(4)!=2 or out.decode_u32(8)!=entry.size:
+						report.fail("Неверная сигнатура, версия или длина GLB в ZIP · "+name)
+						return empty
 			if remaining==0 and used==input.size()-1 and out.size()==entry.size: return out
 			if job.cancelled():
 				report.fail("Импорт отменён.")
