@@ -8,7 +8,7 @@ const Dashboard = preload("res://ui/dashboard.gd")
 const DEFAULTS := {"car":"builtin_car","map":"builtin_map","interior":"builtin_none"}
 const NAMES := {"builtin_car":"VECTOR 01","builtin_map":"Полигон 01","builtin_none":"Без салона"}
 var browser:=preload("res://app/mod_browser.gd").new()
-var settings := {"maximum":false,"quality":1,"limit":60,"fps":false,"paint":0,"car":"builtin_car","map":"builtin_map","interior":"builtin_none"}
+var settings := {"distance_m":Stage.DEFAULT_DISTANCE,"maximum":false,"quality":1,"limit":60,"fps":false,"paint":0,"car":"builtin_car","map":"builtin_map","interior":"builtin_none"}
 var store := Store.new()
 var ui := Dashboard.new()
 var picker := FileDialog.new()
@@ -20,6 +20,10 @@ var import_queue:Array = []
 var import_total := 0
 var import_details:PackedStringArray=[]
 var previous_angle := 0.0
+var view_points:={}
+var pinch_span:=0.0
+var pinch_distance:=0
+var distance_dirty:=false
 
 func _ready() -> void:
 	get_tree().quit_on_go_back = false
@@ -33,6 +37,7 @@ func _ready() -> void:
 	store.maximum=settings.maximum
 	browser.configure(self)
 	add_child(browser)
+	settings.distance_m = clampi(settings.distance_m,Stage.MIN_DISTANCE,Stage.MAX_DISTANCE)
 	settings.quality = clampi(settings.quality,0,2)
 	settings.paint = clampi(settings.paint,0,Coupe.COLORS.size()-1)
 	normalize()
@@ -206,20 +211,29 @@ func play() -> void:
 	stage=Stage.new()
 	add_child(stage)
 	stage.setup(false,settings.quality)
+	stage.set_distance(settings.distance_m)
+	if road.has_method("set_distance"): road.set_distance(settings.distance_m)
 	stage.add_child(road)
 	driver=Driver.new()
 	stage.add_child(driver)
 	driver.setup(car,stage.camera,road.get_meta("spawn"),cabin)
 	if road.has_method("follow"): road.follow(driver)
+	if road.has_signal("stream_error"): road.stream_error.connect(on_stream_error)
 	if road.has_meta("floor_limit"): driver.fall_limit=road.get_meta("floor_limit")
 	ui.show_screen("drive")
 
+func on_stream_error(detail:String) -> void:
+	pause_game(true)
+	ui.note(detail)
+
 func pause_game(paused:bool) -> void:
 	if not driver: return
+	clear_view_input()
 	driver.stopped=paused
 	ui.show_screen("pause" if paused else "drive")
 
 func leave() -> void:
+	clear_view_input()
 	driver=null
 	build_studio()
 	ui.show_screen("home")
@@ -256,6 +270,10 @@ func _unhandled_key_input(e:InputEvent) -> void:
 		KEY_ENTER:
 			if ui.screen=="home": play()
 			elif ui.screen=="pause": pause_game(false)
+		KEY_PAGEUP,KEY_PAGEDOWN:
+			if ui.screen=="drive":
+				adjust_distance(settings.distance_m+(500 if e.keycode==KEY_PAGEUP else -500))
+				flush_distance()
 		KEY_C:
 			if ui.screen=="drive": driver.change_camera()
 		KEY_R:
@@ -270,3 +288,56 @@ func _physics_process(_dt:float) -> void:
 	driver.steering=float(left)-float(right)
 	driver.throttle=float(gas)-float(reverse)
 	driver.brake=Input.is_key_pressed(KEY_SPACE) or ui.pressed("hold_hand")
+
+# Only pointers that START on empty scenery control the camera. Pedals and
+# steering keep their own touch IDs even if the finger slides off a button.
+func adjust_distance(value:int) -> void:
+	if not driver: return
+	var metres:=clampi(value,Stage.MIN_DISTANCE,Stage.MAX_DISTANCE)
+	if metres==settings.distance_m: return
+	settings.distance_m=metres
+	stage.set_distance(metres)
+	if driver.streamed_map: driver.streamed_map.set_distance(metres)
+	ui.note("Дальность · %d м"%metres)
+	distance_dirty=true
+
+func flush_distance() -> void:
+	if distance_dirty:
+		save()
+		distance_dirty=false
+
+func clear_view_input() -> void:
+	view_points.clear()
+	pinch_span=0.0
+	flush_distance()
+
+func view_press(id:int,pos:Vector2,down:bool) -> void:
+	if down:
+		if view_points.size()>=2 or ui.find_button(pos)!="": return
+		view_points[id]=pos
+		if view_points.size()==2:
+			var points:=view_points.values()
+			pinch_span=maxf(24,points[0].distance_to(points[1]))
+			pinch_distance=settings.distance_m
+	elif view_points.erase(id):
+		pinch_span=0.0
+		flush_distance()
+
+func view_motion(id:int,pos:Vector2) -> void:
+	if not view_points.has(id): return
+	var delta:Vector2=pos-view_points[id]
+	view_points[id]=pos
+	if view_points.size()==2 and pinch_span>0:
+		var points:=view_points.values()
+		var span:float=points[0].distance_to(points[1])
+		adjust_distance(500*roundi((pinch_distance+(span-pinch_span)*12.0)/500.0))
+	elif driver: driver.orbit(delta)
+
+func _input(e:InputEvent) -> void:
+	if not driver or driver.stopped or ui.screen!="drive" or busy: return
+	if e is InputEventScreenTouch:
+		view_press(e.index,e.position,e.pressed and not e.canceled)
+	elif e is InputEventScreenDrag: view_motion(e.index,e.position)
+	elif e is InputEventMouseButton and e.button_index==MOUSE_BUTTON_LEFT:
+		view_press(-1,e.position,e.pressed)
+	elif e is InputEventMouseMotion: view_motion(-1,e.position)

@@ -5,6 +5,10 @@ var sun := DirectionalLight3D.new()
 var camera := Camera3D.new()
 var studio: bool
 var air: MeshInstance3D
+const MIN_DISTANCE := 500
+const MAX_DISTANCE := 10000
+const DEFAULT_DISTANCE := 2000
+var distance_m := DEFAULT_DISTANCE
 
 func setup(is_studio: bool, quality: int) -> void:
 	studio = is_studio
@@ -33,7 +37,7 @@ func setup(is_studio: bool, quality: int) -> void:
 	env.glow_intensity = 0.43
 	env.glow_bloom = 0.04
 	env.fog_light_color = Color("8193a6") if studio else Color("ccdeeb")
-	env.fog_density = 0.006 if studio else 0.0026
+	env.fog_density = 0.006 if studio else 0.24 / distance_m
 	env.fog_sky_affect = 0.1
 	world.environment = env
 	add_child(world)
@@ -45,7 +49,7 @@ func setup(is_studio: bool, quality: int) -> void:
 	sun.shadow_bias = 0.036
 	add_child(camera)
 	camera.near = 0.12
-	camera.far = 550
+	camera.far = 550 if studio else distance_m
 	camera.current = true
 	if not studio:
 		air = MeshInstance3D.new()
@@ -60,6 +64,15 @@ func setup(is_studio: bool, quality: int) -> void:
 		air.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		camera.add_child(air)
 	apply_quality(quality)
+	if not studio: set_distance(distance_m)
+
+func set_distance(metres:int) -> void:
+	if studio: return
+	distance_m=clampi(metres,MIN_DISTANCE,MAX_DISTANCE)
+	camera.far=distance_m
+	env.fog_density=0.24/distance_m
+	env.volumetric_fog_density=0.20/distance_m
+	if air: air.material_override.set_shader_parameter("visibility_m",float(distance_m))
 
 func apply_quality(quality: int) -> void:
 	var viewport := get_viewport()
@@ -70,7 +83,7 @@ func apply_quality(quality: int) -> void:
 	if air: air.visible = quality==2 and RenderingServer.get_current_rendering_method()!="forward_plus"
 	env.glow_enabled = quality > 0
 	env.volumetric_fog_enabled = quality == 2 and RenderingServer.get_current_rendering_method() == "forward_plus"
-	env.volumetric_fog_density = 0.012 if studio else 0.005
+	env.volumetric_fog_density = 0.012 if studio else 0.20/distance_m
 	sun.shadow_enabled = quality > 0
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL if studio else DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS
 
