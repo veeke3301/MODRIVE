@@ -1,5 +1,11 @@
 # MODRIVE · журнал разработки
 
+## Этап 2 · 0.0.6 Alpha · 29 декабря 2026
+
+[Изменения от 33256b2 до ac66cc2](https://github.com/veeke3301/MODRIVE/compare/33256b2...ac66cc2) · [Android ARM64](https://github.com/veeke3301/MODRIVE/actions/runs/52534757836) · [Передача](HANDOFF.md).
+
+Локально проверены Godot 4.8 Standard, сборка индекса, установка, повторная загрузка и заезд на Bussage Open 0.4.3 и Magliaso Pura 2.8. Проверены реальные Kwairk Helly и Flieuwn Schoasp AWD. На Magliaso с Kwairk пройдено 42,11 м с контактом 210/210, пересечены две границы участков. В штатном прогоне 464 проверки без ошибок и два заезда. Реальные ZIP не добавлялись в проект. ПАЗ, Lexus, Priora, MAN TGS, Russian Province Town, Desert Highway и Felsted в этой сессии не проверены. Перенос результатов старых сборок недопустим.
+
 ## Этап 2 · контрольная точка 2ab3b75
 
 - Ветка main, исходная версия 782cb74. [Изменения](https://github.com/veeke3301/MODRIVE/compare/782cb74...2ab3b75) и [проверка Android](https://github.com/veeke3301/MODRIVE/actions/runs/52527517119). План следующего прогона и приоритеты в [HANDOFF.md](HANDOFF.md).
