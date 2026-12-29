@@ -1,6 +1,6 @@
 extends RefCounted
 ## Only the application-owned copy and its exact, per-ID derivatives.
-const CACHE_REVISION := 7
+const CACHE_REVISION := 8
 const VARIANTS := [".v2.glb", ".preview.png", ".terrain"]
 
 static func related(base:String,id:String) -> Array:
@@ -48,8 +48,14 @@ static func remove(store,ids:Array) -> int:
 		store.last_report.warn("Не удалось записать список модов.")
 	return removed
 
+static func working_files(folder:String) -> PackedStringArray:
+	var dir:=DirAccess.open(folder)
+	if not dir: return PackedStringArray()
+	dir.include_hidden=true
+	return dir.get_files()
+
 static func recover(folder:String) -> void:
-	for filename in DirAccess.get_files_at(folder):
+	for filename in working_files(folder):
 		if (filename.begins_with(".review-") and filename.trim_prefix(".review-").is_valid_int()) or (filename.begins_with(".model-working-") and filename.trim_prefix(".model-working-").is_valid_int()):
 			DirAccess.remove_absolute(folder.path_join(filename))
 		if not filename.ends_with(".mod.previous"): continue

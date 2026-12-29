@@ -19,6 +19,12 @@ class BlockExtraction extends "res://mods/import_job.gd":
 		if stop: cancel()
 		return stop
 
+class DiskFills extends "res://mods/import_job.gd":
+	var calls:=0
+	func fits_disk(_free:int,_size:int) -> bool:
+		calls+=1
+		return calls<3
+
 func expect(ok:bool,label:String) -> void:
 	checks += 1
 	if not ok:
@@ -38,7 +44,7 @@ func make_zip(name:String,files:Dictionary) -> String:
 	return path
 
 func has_review(store) -> bool:
-	for name in DirAccess.get_files_at(store.directory):
+	for name in Store.Storage.working_files(store.scratch):
 		if name.begins_with(".review-"): return true
 	return false
 
@@ -111,6 +117,35 @@ func test_limits() -> void:
 		expect(not has_review(store) and FileAccess.file_exists(only),"interrupted review cleanup")
 	store.shutdown()
 
+func test_rollback() -> void:
+	var store:=Store.new(work.path_join("rollback"))
+	var original:=fixtures.path_join("seat.zip")
+	var id:=store.install(original,"interior")
+	expect(id=="seat","baseline installed")
+	if not id: return
+	var target:=store.path_of(store.catalog[id])
+	var sha:=FileAccess.get_sha256(target)
+	var source:=work.path_join("large.zip")
+	var f:=FileAccess.open(source,FileAccess.WRITE)
+	f.resize(9*1048576)
+	f.close()
+	store.job=DiskFills.new()
+	var result:=store.finish(store.prepare(source,"interior",store.job,{},id))
+	expect(not result and "места" in store.last_report.error,"disk fills during replacement")
+	expect(FileAccess.get_sha256(target)==sha and FileAccess.get_size(source)==9*1048576,"old mod and source untouched")
+	expect(Store.Storage.working_files(store.scratch).is_empty(),"failed copy discarded")
+	var cards:=await store.inspect(original,self)
+	expect(cards.size()==1 and cards[0].source.get_base_dir()==store.scratch,"isolated staging")
+	if cards:
+		expect(not await store.install_choice(cards[0],self,"",true),"duplicate install fails")
+		expect(not FileAccess.file_exists(cards[0].source) and FileAccess.file_exists(original),"failed final consumer cleaned")
+	var orphan:=store.scratch.path_join(".review-42")
+	FileAccess.open(orphan,FileAccess.WRITE).close()
+	store.shutdown()
+	var reopened:=Store.new(store.directory)
+	expect(not FileAccess.file_exists(orphan) and reopened.catalog.has(id),"recover after interruption")
+	reopened.shutdown()
+
 func _init() -> void: call_deferred("run")
 
 func run() -> void:
@@ -119,5 +154,6 @@ func run() -> void:
 	DirAccess.make_dir_recursive_absolute(work)
 	await test_install()
 	await test_limits()
+	await test_rollback()
 	print(checks," checks, ",failures," failures")
 	quit(1 if failures else 0)

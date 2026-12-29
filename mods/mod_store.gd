@@ -19,6 +19,7 @@ var loaders := {
 	"map":preload("res://mods/map_loader.gd").new()
 }
 var directory: String
+var scratch: String
 var catalog := {}
 var disabled := []
 var issues := []
@@ -32,8 +33,12 @@ var reviewed:={}
 var review:Bundle
 
 func cleanup() -> void:
+	clean_working_files(scratch)
+	clean_working_files(directory) # Legacy files and installed cache rebuilds.
+
+func clean_working_files(folder:String) -> void:
 	for filename in [".installing",".converting",".dae-working","labels.cfg.tmp",".terrain-working"]:
-		var temporary:=directory.path_join(filename)
+		var temporary:=folder.path_join(filename)
 		if FileAccess.file_exists(temporary):
 			DirAccess.remove_absolute(temporary)
 
@@ -47,7 +52,10 @@ func shutdown() -> void:
 func _init(folder := "user://mods") -> void:
 	directory = ProjectSettings.globalize_path(folder)
 	DirAccess.make_dir_recursive_absolute(directory)
+	scratch=directory.path_join(".import")
+	DirAccess.make_dir_recursive_absolute(scratch)
 	Storage.recover(directory)
+	Storage.recover(scratch)
 	cleanup()
 	scan()
 
@@ -175,19 +183,25 @@ func install_async(source:String, kind:String, tree:SceneTree, choice:={}, repla
 		reviewed.erase(source)
 	worker=Thread.new()
 	if worker.start(prepare.bind(source,kind,job,choice,replace,false,not job.fingerprint.is_empty()))!=OK:
+		if job.fingerprint: reviewed[source]=job.fingerprint
+		worker=null
 		last_report=Report.new()
 		last_report.fail("Не удалось запустить фоновый импорт.")
 		job=null
 		return ""
 	while worker.is_alive():
 		await tree.process_frame
-	return finish(worker.wait_to_finish())
+	var result:=finish(worker.wait_to_finish())
+	if consume_review and source in staging and not reviewed.has(source):
+		staging.erase(source)
+		if FileAccess.file_exists(source): DirAccess.remove_absolute(source)
+	return result
 
 # No active nodes or shared catalog mutations on this worker.
 func prepare(source:String, kind:String, task, choice:={}, replace:="", preview:=false, reviewed_copy:=false) -> Dictionary:
 	var report:=Report.new()
 	var result:={"report":report,"replace":replace}
-	var pending:=directory.path_join(".installing")
+	var pending:=scratch.path_join(".installing")
 	if preview or (reviewed_copy and task.fingerprint and source in staging): pending=source
 	elif not task.copy(source,pending,report): return result
 	var pack:=Pack.new()
@@ -203,13 +217,13 @@ func prepare(source:String, kind:String, task, choice:={}, replace:="", preview:
 	task.step("Распаковка и чтение модели",50)
 	if pack.choice.get("level",false):
 		var level:=Level.new()
-		if not level.read(pack,directory,true): return result
+		if not level.read(pack,scratch,true): return result
 		result["level"]=level
 	elif pack.native or (m.type!="library" and m.model.get_extension().to_lower()=="glb"):
 		var cached:=vehicle.cached_format(pack)
 		var bytes:=vehicle.convert(pack) if cached else pack.bytes(m.model)
 		if cached and not preview and not bytes.is_empty() and not task.cancelled():
-			if not vehicle.stage(directory.path_join(".converting"),bytes,pack): return result
+			if not vehicle.stage(scratch.path_join(".converting"),bytes,pack): return result
 		if bytes.is_empty() or report.error or task.cancelled(): return result
 		task.step("Геометрия и материалы",78)
 		var textures:=Textures.new(task)
@@ -273,7 +287,7 @@ func commit_package(plan:Dictionary) -> String:
 		DirAccess.remove_absolute(backup)
 	if plan.has("level") and DirAccess.rename_absolute(plan.level.cache,directory.path_join(m.id+".terrain"))!=OK:
 		last_report.warn("Рельеф будет восстановлен из архива.")
-	if cache and DirAccess.rename_absolute(directory.path_join(".converting"),cache)!=OK:
+	if cache and DirAccess.rename_absolute(scratch.path_join(".converting"),cache)!=OK:
 		last_report.warn("Модель будет заново сконвертирована при открытии.")
 	catalog[m.id]=m
 	var problem := status(m.id)
@@ -309,7 +323,7 @@ func inspect(source:String,tree:SceneTree) -> Array:
 	last_report=Report.new()
 	worker=Thread.new()
 	var result:=[]
-	review=Bundle.new(directory,job,last_report)
+	review=Bundle.new(scratch,job,last_report)
 	if worker.start(inspect_file.bind(source,review))==OK:
 		while worker.is_alive(): await tree.process_frame
 		result=worker.wait_to_finish()

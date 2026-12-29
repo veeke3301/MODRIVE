@@ -79,6 +79,8 @@ func fits_disk(available:int, size:int) -> bool:
 	return available>=RESERVE and size>=0 and size<=available-RESERVE
 
 func copy(source:String, dest:String, report) -> bool:
+	if cancelled(): return report.fail("Импорт отменён.")
+	if not headroom(8*MIB): return report.fail("Недостаточно свободной ОЗУ для копирования мода.")
 	var input := FileAccess.open(source,FileAccess.READ)
 	var folder := DirAccess.open(dest.get_base_dir())
 	if not input or not folder: return report.fail("Не удалось открыть выбранный файл или папку модов.")
@@ -95,10 +97,14 @@ func copy(source:String, dest:String, report) -> bool:
 		if cancelled(): return report.fail("Импорт отменён.")
 		var chunk := input.get_buffer(512*1024)
 		if chunk.is_empty(): break
-		if copied%(8*MIB)==0 and not fits_disk(folder.get_space_left(),chunk.size()):
-			return report.fail("Мало свободного места во время копирования.")
+		# Recheck the remaining known size, including a full block of
+		# unknown-length SAF input, even when reads are short.
+		if copied==0 or copied/(8*MIB)!=(copied+chunk.size())/(8*MIB):
+			var remaining:=size-copied if size>0 else 8*MIB
+			if not fits_disk(folder.get_space_left(),maxi(remaining,chunk.size())):
+				return report.fail("Мало свободного места во время копирования.")
 		if not output.store_buffer(chunk): return report.fail("Ошибка записи копии мода.")
-		hash.update(chunk)
+		if hash.update(chunk)!=OK: return report.fail("Не удалось проверить копию мода.")
 		copied+=chunk.size()
 		step("Копирование · %d МиБ" % (copied/MIB),mini(40,40*copied/size) if size>0 else -1)
 	if input.get_error() not in [OK,ERR_FILE_EOF] or (size>0 and size!=copied):
