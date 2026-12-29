@@ -14,6 +14,18 @@ var lengths:=PackedFloat64Array()
 var samples:=0
 var span_references:=0
 var needs_decks:=false
+# Compact index charges are separate from the CPU limit. Two packed columns
+# use 28 bytes per authored segment, then each page owns one 8-byte reference
+# per intersecting span. Reserve room for buffer growth and dictionary keys.
+const SEGMENT_BYTES:=64
+const REFERENCE_BYTES:=16
+const PAGE_BYTES:=256
+const MAX_SAMPLES:=8000000
+const MAX_REFERENCES:=32000000
+var index_bytes:=0
+var index_budget:=0
+var references:=0
+var sample_limit:=0
 
 static func invisible(mat:String) -> bool:
 	var key:=mat.to_lower()
@@ -22,7 +34,10 @@ static func invisible(mat:String) -> bool:
 func index(data) -> bool:
 	terrain=data
 	var level=terrain.level
-	var limit:=mini(1500000,level.pack.job.budget/384)
+	index_budget=level.pack.job.budget/3
+	sample_limit=int(level.pack.job.limits.get("road_samples",0))
+	if sample_limit<=0: sample_limit=MAX_SAMPLES
+	sample_limit=mini(sample_limit,MAX_SAMPLES)
 	for r in level.roads:
 		if r.get("over_objects",false): needs_decks=true
 	for road_id in level.roads.size():
@@ -32,7 +47,11 @@ func index(data) -> bool:
 		var distance:=0.0
 		var pts:PackedVector3Array=r.points
 		for i in pts.size()-1:
-			var length:=pts[i].distance_to(pts[i+1])
+			var delta:=pts[i+1]-pts[i]
+			# Non-solid roads are projected on TER. Inconsistent authored Z
+			# cannot create thousands of invisible vertical subdivisions.
+			if not r.solid and not r.get("over_objects",false): delta.y=0
+			var length:=delta.length()
 			if length<.01: continue
 			# Keep samples in world metres and add slices at bends (including banked
 			# MeshRoad). A bounded Hermite spline avoids extreme overshoot when
@@ -43,7 +62,11 @@ func index(data) -> bool:
 			var bend:=rad_to_deg(t0.angle_to(t1)) if t0 and t1 else 0.0
 			n=maxi(n,ceili(bend/clampf(r.get("break_angle",3.0),1,30)))
 			samples+=n
-			if samples>limit: return level.pack.report.fail("Превышен бюджет участков дорог.")
+			if samples>sample_limit:
+				return level.pack.report.fail("Сечения дорог · нужно не менее %d, предел %d · дорога %d."%[samples,sample_limit,road_id+1])
+			index_bytes+=SEGMENT_BYTES
+			if index_bytes>index_budget: return index_limit()
+			if not segment_check(road_id,i): return false
 			# Consecutive samples share one cross-section. Evaluate both
 			# endpoint tangents once per authored segment.
 			var segment:=segments.size()/3
@@ -60,13 +83,12 @@ func index(data) -> bool:
 				var end:=section(row,float(k+1)/n,t0,t1)
 				if r.solid:
 					var key:Vector2i=terrain.cell_key((start[0]+start[1]+end[0]+end[1])*.25)
-					if not spans.has(key): spans[key]=PackedInt64Array()
-					spans[key].append(span)
+					if not append_reference(spans,key,span): return false
 					if needs_decks:
 						# Reference only the original top triangles, for overObjects
 						# projection; this does not add a second road collision.
-						if not index_overlap(decks,span,start,end,limit): return false
-				elif not index_overlap(decals,span,start,end,limit): return false
+						if not index_overlap(decks,span,start,end): return false
+				elif not index_overlap(decals,span,start,end): return false
 				start=end
 			distance+=length
 	return true
@@ -77,7 +99,30 @@ func span_data(span:int) -> Array:
 	return [terrain.level.roads[segments[base]],segments[base+1],span&0xffffffff,
 		segments[base+2],lengths[segment*2],lengths[segment*2+1]]
 
-func index_overlap(target:Dictionary,row:int,start:Array,end:Array,limit:int) -> bool:
+func segment_check(road_id:int,node:int) -> bool:
+	if (segments.size()/3)%16384: return true
+	var job=terrain.level.pack.job
+	if job.cancelled(): return false
+	if not job.headroom(mini(index_budget,8*1048576)): return index_limit()
+	job.step("Дороги · %d / %d · узел %d"%[road_id+1,terrain.level.roads.size(),node+1],86+8*road_id/maxi(terrain.level.roads.size(),1))
+	return true
+
+func index_limit() -> bool:
+	return terrain.level.pack.report.fail("Недостаточно памяти для индекса дорог · %s из %s · сечений %d, ссылок %d."%[
+		String.humanize_size(index_bytes),String.humanize_size(index_budget),samples,references])
+
+func append_reference(target:Dictionary,key:Vector2i,row:int) -> bool:
+	references+=1
+	if references>MAX_REFERENCES:
+		return terrain.level.pack.report.fail("Слишком много пересечений дорог с участками карты · %d."%references)
+	var fresh:=not target.has(key)
+	index_bytes+=REFERENCE_BYTES+(PAGE_BYTES if fresh else 0)
+	if index_bytes>index_budget: return index_limit()
+	if fresh: target[key]=PackedInt64Array()
+	target[key].append(row)
+	return true
+
+func index_overlap(target:Dictionary,row:int,start:Array,end:Array) -> bool:
 	var minimum:=Vector2i(2147483647,2147483647)
 	var maximum:=Vector2i(-2147483647,-2147483647)
 	for p in [start[0],start[1],end[0],end[1]]:
@@ -88,12 +133,10 @@ func index_overlap(target:Dictionary,row:int,start:Array,end:Array,limit:int) ->
 	minimum=Vector2i(maxi(0,minimum.x),maxi(0,minimum.y))
 	maximum=Vector2i(mini(last,maximum.x),mini(last,maximum.y))
 	for y in range(minimum.y,maximum.y+1):
+		if maximum.x-minimum.x>64 and terrain.level.pack.job.cancelled(): return false
 		for x in range(minimum.x,maximum.x+1):
 			span_references+=1
-			if span_references>limit*4: return terrain.level.pack.report.fail("Превышен бюджет индекса дорог.")
-			var key:=Vector2i(x,y)
-			if not target.has(key): target[key]=PackedInt64Array()
-			target[key].append(row)
+			if not append_reference(target,Vector2i(x,y),row): return false
 	return true
 
 static func tangent(pts:PackedVector3Array,i:int,solid:bool) -> Vector3:
