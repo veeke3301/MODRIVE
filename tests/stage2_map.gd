@@ -126,12 +126,20 @@ func test_geometry(d:Dictionary) -> void:
 		var first:Array=roads.section([r,i-1,0,1,0.0,pts[i-1].distance_to(pts[i])],1.0)
 		var second:Array=roads.section([r,i,0,1,0.0,pts[i].distance_to(pts[i+1])],0.0)
 		expect(Vector3(first[0]).is_equal_approx(second[0]) and Vector3(first[1]).is_equal_approx(second[1]),"consecutive spline edges align at authored node")
+	var refs:=0
+	var valid:=true
+	for key in roads.decals:
+		refs+=roads.decals[key].size()
+		for span in roads.decals[key]:
+			var row:Array=roads.span_data(span)
+			valid=valid and row[0]==d.level.roads[0] and row[1]<row[0].points.size()-1 and row[2]<row[3] and row[5]>0
+	expect(valid and refs==roads.span_references and refs>10,"compact road references recover authored segments and samples")
 	var max_delta:=0.0
 	var min_delta:=INF
 	var triangles:=0
 	for key in roads.decals:
 		var groups:={}
-		for row in roads.decals[key]: roads.project_span(row,key,terrain.page(key),groups)
+		for span in roads.decals[key]: roads.project_span(roads.span_data(span),key,terrain.page(key),groups)
 		for batch in groups.values():
 			var p:PackedVector3Array=batch[0]
 			var n:PackedVector3Array=batch[1]
@@ -152,8 +160,8 @@ func test_geometry(d:Dictionary) -> void:
 	var groups:={}
 	var row_count:=0
 	for key in roads.spans:
-		for row in roads.spans[key]:
-			roads.solid_span(row,groups,faces,true)
+		for span in roads.spans[key]:
+			roads.solid_span(roads.span_data(span),groups,faces,true)
 			row_count+=1
 	expect(groups.has("deck") and groups.has("side") and groups.has("bottom") and not faces.is_empty(),"physical MeshRoad retains upper, lower and lateral material groups")
 	var bad_caps:=0
@@ -162,8 +170,29 @@ func test_geometry(d:Dictionary) -> void:
 		if absf(faces[i].x+4)<.001 and absf(faces[i+1].x+4)<.001 and absf(faces[i+2].x+4)<.001: bad_caps+=1
 	expect(row_count>3 and bad_caps==0,"flush ramp has no colliding entry cap")
 	expect(Props.collision_label("Colmesh-1") and Props.collision_label("collision_02") and not Props.collision_label("ColorWall"),"dedicated collision names kept out of visible mesh")
+	test_bridge_projection(d)
 	terrain.file.close()
 	DirAccess.remove_absolute(d.level.cache)
+
+func test_bridge_projection(d:Dictionary) -> void:
+	var level=d.level
+	level.roads.clear()
+	level.index_object({"class":"MeshRoad","topMaterial":"deck","nodes":[[6,5,2,6],[53,5,2,6]]})
+	level.index_object({"class":"DecalRoad","material":"paint","overObjects":true,"nodes":[[6,5,2,2],[53,5,2,2]]})
+	var roads:=Roads.new()
+	expect(roads.index(d.terrain) and roads.decks.size()==2,"bridge crossing a page boundary has both projection receivers")
+	var pages_with_paint:=0
+	for key in roads.decals:
+		var groups:={}
+		for span in roads.decals[key]:
+			roads.project_span(roads.span_data(span),key,d.terrain.page(key),groups)
+		for p in groups.paint[0]:
+			if p.y>2 and p.y<2.1:
+				pages_with_paint+=1
+				break
+	expect(pages_with_paint==2,"project overObjects onto both halves of a streamed MeshRoad")
+	level.pack.job.cancel()
+	expect(not Roads.new().index(d.terrain),"cancel before indexing a road")
 
 func test_prop_reports() -> void:
 	var pack:=FakePack.new()

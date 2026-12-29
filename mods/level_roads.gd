@@ -6,6 +6,11 @@ var terrain
 var spans:={}
 var decals:={}
 var decks:={}
+# Per authored segment: road index, node index, subdivision count and
+# original metre offsets. Each page keeps only 64-bit (segment, sample)
+# pairs. Materialize the row only while drawing a loaded page.
+var segments:=PackedInt32Array()
+var lengths:=PackedFloat64Array()
 var samples:=0
 var span_references:=0
 var needs_decks:=false
@@ -20,7 +25,8 @@ func index(data) -> bool:
 	var limit:=mini(1500000,level.pack.job.budget/384)
 	for r in level.roads:
 		if r.get("over_objects",false): needs_decks=true
-	for r in level.roads:
+	for road_id in level.roads.size():
+		var r:Dictionary=level.roads[road_id]
 		if level.pack.job.cancelled(): return false
 		if not r.solid and invisible(r.mat): continue
 		var distance:=0.0
@@ -38,23 +44,40 @@ func index(data) -> bool:
 			n=maxi(n,ceili(bend/clampf(r.get("break_angle",3.0),1,30)))
 			samples+=n
 			if samples>limit: return level.pack.report.fail("Превышен бюджет участков дорог.")
+			# Consecutive samples share one cross-section. Evaluate both
+			# endpoint tangents once per authored segment.
+			var segment:=segments.size()/3
+			segments.append(road_id)
+			segments.append(i)
+			segments.append(n)
+			lengths.append(distance)
+			lengths.append(length)
+			var row:=[r,i,0,n,distance,length]
+			var start:=section(row,0.0,t0,t1)
 			for k in n:
-				var span:=[r,i,k,n,distance,length]
-				var start:=section(span,float(k)/n)
-				var end:=section(span,float(k+1)/n)
+				if (samples-n+k)%256==0 and level.pack.job.cancelled(): return false
+				var span:=(segment<<32)|k
+				var end:=section(row,float(k+1)/n,t0,t1)
 				if r.solid:
 					var key:Vector2i=terrain.cell_key((start[0]+start[1]+end[0]+end[1])*.25)
-					if not spans.has(key): spans[key]=[]
+					if not spans.has(key): spans[key]=PackedInt64Array()
 					spans[key].append(span)
 					if needs_decks:
 						# Reference only the original top triangles, for overObjects
 						# projection; this does not add a second road collision.
 						if not index_overlap(decks,span,start,end,limit): return false
 				elif not index_overlap(decals,span,start,end,limit): return false
+				start=end
 			distance+=length
 	return true
 
-func index_overlap(target:Dictionary,row:Array,start:Array,end:Array,limit:int) -> bool:
+func span_data(span:int) -> Array:
+	var segment:=span>>32
+	var base:=segment*3
+	return [terrain.level.roads[segments[base]],segments[base+1],span&0xffffffff,
+		segments[base+2],lengths[segment*2],lengths[segment*2+1]]
+
+func index_overlap(target:Dictionary,row:int,start:Array,end:Array,limit:int) -> bool:
 	var minimum:=Vector2i(2147483647,2147483647)
 	var maximum:=Vector2i(-2147483647,-2147483647)
 	for p in [start[0],start[1],end[0],end[1]]:
@@ -69,7 +92,7 @@ func index_overlap(target:Dictionary,row:Array,start:Array,end:Array,limit:int) 
 			span_references+=1
 			if span_references>limit*4: return terrain.level.pack.report.fail("Превышен бюджет индекса дорог.")
 			var key:=Vector2i(x,y)
-			if not target.has(key): target[key]=[]
+			if not target.has(key): target[key]=PackedInt64Array()
 			target[key].append(row)
 	return true
 
@@ -83,14 +106,14 @@ static func tangent(pts:PackedVector3Array,i:int,solid:bool) -> Vector3:
 	if result.is_zero_approx(): result=after.normalized() if after else before.normalized()
 	return result
 
-func section(row:Array,t:float) -> Array:
+func section(row:Array,t:float,start:=Vector3.ZERO,end:=Vector3.ZERO) -> Array:
 	var r:Dictionary=row[0]
 	var i:int=row[1]
 	var pts:PackedVector3Array=r.points
 	var a:=pts[i]
 	var b:=pts[i+1]
-	var start:=tangent(pts,i,r.solid)
-	var end:=tangent(pts,i+1,r.solid)
+	if not start: start=tangent(pts,i,r.solid)
+	if not end: end=tangent(pts,i+1,r.solid)
 	var len:=a.distance_to(b) if r.solid else a.slide(Vector3.UP).distance_to(b.slide(Vector3.UP))
 	var mid:=a.lerp(b,t*t*(3-2*t))+len*t*(1-t)*((1-t)*start-t*end)
 	var dir:=(6*t*(1-t)*(b-a)+len*((3*t*t-4*t+1)*start+(3*t*t-2*t)*end)).normalized()
@@ -265,7 +288,8 @@ func project_span(row:Array,key:Vector2i,page_data:Dictionary,groups:Dictionary)
 		clipped=clip_edge(clipped,Vector2(bounds_a.x,bounds_b.y),bounds_a,1)
 		if clipped:
 			var height:float=(start[0].y+start[1].y+end[0].y+end[1].y)*.25
-			for solid in decks.get(key,[]):
+			for span in decks.get(key,[]):
+				var solid:=span_data(span)
 				var s:=section(solid,float(solid[2])/solid[3])
 				var e:=section(solid,float(solid[2]+1)/solid[3])
 				if absf((s[0].y+s[1].y+e[0].y+e[1].y)*.25-height)>4: continue
@@ -293,7 +317,8 @@ func build(parent:Node3D,key:Vector2i,materials,collision:=true) -> bool:
 	var groups:={}
 	var faces:=PackedVector3Array()
 	var work:=0
-	for row in spans.get(key,[]):
+	for span in spans.get(key,[]):
+		var row:=span_data(span)
 		work+=4+int(row[0].get("subdivisions",0))
 		if work>12000: return terrain.level.pack.report.fail("Слишком много наложенных дорог в одном участке.")
 		solid_span(row,groups,faces,collision)
@@ -301,8 +326,8 @@ func build(parent:Node3D,key:Vector2i,materials,collision:=true) -> bool:
 	groups={}
 	var page_data:Dictionary=terrain.page(key)
 	if page_data:
-		for row in decals.get(key,[]):
-			work+=project_span(row,key,page_data,groups)
+		for span in decals.get(key,[]):
+			work+=project_span(span_data(span),key,page_data,groups)
 			if work>60000: return terrain.level.pack.report.fail("Слишком много треугольников дорожных декалей в одном участке.")
 	var mesh:=build_mesh(groups,materials,true)
 	if mesh.get_surface_count():
