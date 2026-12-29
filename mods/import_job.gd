@@ -11,8 +11,22 @@ var budget:int
 var maximum:bool
 var available:int
 var fingerprint:=""
+# Import options are snapshotted before a worker starts. They never increase
+# the byte budget, authorise external resources or change archive validation.
+const LIMIT_KEYS := ["road_samples","objects","polygons","texture_pixels"]
+const LIMIT_CAPS := [8000000,1000000,8000000,192*MIB]
+var limits:Dictionary={}
 
-func _init(high_quality:=false) -> void:
+static func clean_limits(values:Dictionary) -> Dictionary:
+	var result:={}
+	for i in LIMIT_KEYS.size():
+		var key:String=LIMIT_KEYS[i]
+		var value=values.get(key,0)
+		if value is int and value>0: result[key]=mini(value,LIMIT_CAPS[i])
+	return result
+
+func _init(high_quality:=false, options:Dictionary={}) -> void:
+	limits=clean_limits(options)
 	maximum=high_quality
 	available=available_bytes()
 	budget=compute_budget(available,high_quality)

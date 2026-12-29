@@ -26,6 +26,7 @@ var issues := []
 var labels := ConfigFile.new()
 var last_report := Report.new()
 var maximum:=false
+var limits:Dictionary={}
 var job
 var worker:Thread
 var staging:=[]
@@ -81,7 +82,7 @@ func path_of(m:Dictionary) -> String:
 
 func get_pack(m:Dictionary, report) -> RefCounted:
 	var pack := Pack.new()
-	if not pack.open(path_of(m),m.type,report,m.name,Job.new(maximum),m.id,labels.get_value("choice",m.id,{})) or pack.manifest.id!=m.id or pack.manifest.type!=m.type: return null
+	if not pack.open(path_of(m),m.type,report,m.name,Job.new(maximum,limits),m.id,labels.get_value("choice",m.id,{})) or pack.manifest.id!=m.id or pack.manifest.type!=m.type: return null
 	return pack
 
 func adjustment(id:String) -> Array:
@@ -129,7 +130,7 @@ func load_level_async(id:String,tree:SceneTree) -> Node3D:
 	if reason:
 		last_report.fail(reason)
 		return null
-	job=Job.new(maximum)
+	job=Job.new(maximum,limits)
 	job.step("Открытие карты",0)
 	var m:Dictionary=catalog[id]
 	var choice:Dictionary=labels.get_value("choice",id,{}).duplicate(true)
@@ -210,12 +211,12 @@ func instantiate(pack, report, prepared:Dictionary={}) -> Node3D:
 
 func install(source:String, kind:String) -> String:
 	if job: return ""
-	job=Job.new(maximum)
+	job=Job.new(maximum,limits)
 	return finish(prepare(source,kind,job))
 
 func install_async(source:String, kind:String, tree:SceneTree, choice:={}, replace:="", consume_review:=false) -> String:
 	if job: return ""
-	job=Job.new(maximum)
+	job=Job.new(maximum,limits)
 	# Only the final consumer of a private, already hashed copy may rename it.
 	# External paths, including Android document URIs, always go through copy().
 	if consume_review and source in staging and reviewed.has(source):
@@ -362,7 +363,7 @@ func inspect_file(source:String,bundle:Bundle) -> Array:
 
 func inspect(source:String,tree:SceneTree,download:Job=null) -> Array:
 	if job: return []
-	job=download if download else Job.new(maximum)
+	job=download if download else Job.new(maximum,limits)
 	last_report=Report.new()
 	worker=Thread.new()
 	var result:=[]
@@ -404,7 +405,7 @@ func preview_plan(item:Dictionary,task) -> Dictionary:
 
 func preview(item:Dictionary,tree:SceneTree) -> Variant:
 	if job: return null
-	job=Job.new(maximum)
+	job=Job.new(maximum,limits)
 	worker=Thread.new()
 	var result=null
 	if worker.start(preview_plan.bind(item.duplicate(true),job))==OK:
