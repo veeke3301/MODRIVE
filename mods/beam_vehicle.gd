@@ -9,25 +9,40 @@ var eye=null
 func configure(info:Dictionary, spec:Dictionary, pc:Dictionary) -> void:
 	var palette=info.get("paints",{})
 	var overrides=pc.get("paints",[])
-	if pc.get("vars") is Dictionary: variables=pc.vars
+	if pc.get("vars") is Dictionary: variables=pc.vars.duplicate()
 	for i in 3:
 		if overrides is Array and i<overrides.size() and overrides[i] is Dictionary:
 			paint_slots[i]=overrides[i]
 			continue
+		var colors=pc.get("colors",[])
+		if colors is Array and colors.size()>i and colors[i] is Array and colors[i].size()>=3:
+			paint_slots[i]={"baseColor":colors[i]}
+			continue
 		var field:="defaultPaintName"+str(i+1)
-		var fallback=spec.get("defaultPaintName","") if not i else ""
+		var fallback=spec.get("defaultPaintName",info.get("defaultPaintName","")) if not i else ""
 		var key=spec.get(field,info.get(field,fallback))
 		if key is String and palette is Dictionary and palette.get(key) is Dictionary:
 			paint_slots[i]=palette[key]
 			continue
-		var colors=pc.get("colors",[])
-		if colors is Array and colors.size()>i and colors[i] is Array and colors[i].size()>=3:
-			paint_slots[i]={"baseColor":colors[i]}
-		elif i==0:
+		if i==0:
 			var table=info.get("colors",{})
 			var label=spec.get("default_color",info.get("default_color",""))
 			if label is String and table is Dictionary and table.get(label) is String:
 				paint_slots[i]={"baseColor":preload("res://mods/legacy_materials.gd").color(table[label])}
+
+# Accept only numeric defaults and exact variable names. Never evaluate
+# expressions embedded in a table, even when some other cells are usable.
+func defaults(rows) -> void:
+	if not rows is Array: return
+	var index:=-1
+	for row in rows:
+		if not row is Array or not row or not row[0] is String: continue
+		if row[0]=="name":
+			index=row.find("default")
+			continue
+		if index<0 or index>=row.size() or variables.has(row[0]): continue
+		if row[0].begins_with("$") and (row[index] is int or row[index] is float):
+			variables[row[0]]=row[index]
 
 # Read just a literal coordinate or the exact exporter idiom
 # "$=0.25 + ($dashCamX or 0)". No general-purpose expression parser.
@@ -62,11 +77,8 @@ func remember_group(mesh:String,index:int,groups) -> void:
 	var id:=""
 	for group in groups:
 		if not group is String: continue
-		var token:String=group.to_lower()
-		if token.get_slice("_",0) not in ["wheel","rim","tire","tyre"]: continue
-		if token.count("_")!=1: continue
-		var side:=token.get_slice("_",1)
-		if side not in ["fl","fr","rl","rr"]: continue
+		var side:=preload("res://mods/car_loader.gd").wheel_id(group)
+		if not side: continue
 		if id and id!=side: return
 		id=side
 	if not id: return

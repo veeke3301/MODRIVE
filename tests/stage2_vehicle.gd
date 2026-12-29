@@ -205,6 +205,45 @@ func test_beam(base:String) -> void:
 	expect(not "Не удалось разобрать" in diag.describe(),"no false JBeam parse diagnostics")
 	DirAccess.remove_absolute(path)
 
+func test_named_slots(base:String) -> void:
+	var path:=base+"/axles.zip"
+	var zip:=ZIPPacker.new()
+	zip.open(path)
+	put(zip,"vehicles/sample/info.json",'{"paints":{"red":{"baseColor":[1,0,0]}},"defaultPaintName1":"red"}')
+	put(zip,"vehicles/sample/car.dae","<COLLADA/>")
+	put(zip,"vehicles/sample/default.pc",'''{"mainPartName":"frame","colors":[[0,1,0,1]],"vars":{"$front":0.84},
+	"parts":{"front":"hub","rear":"hub","spare":"","trim":"old_trim","lights":"wrong_type"}}''')
+	put(zip,"vehicles/sample/car.jbeam",'''{
+	"frame":{"slotType":"main",
+	 "variables":[["name","type","unit","category","default"],["$front","range","m","Body",0.7],["$height","range","m","Body",0.32]],
+	 "slots":[["type","default","description"],
+	  ["part","old","Front",{"name":"front","pos":{"x":"$front","y":-1.1}}],
+	  ["part","old","Rear",{"name":"rear","pos":{"x":0.8,"y":1.2}}],
+	  ["part","hub","Spare",{"name":"spare","pos":{"y":2}}],
+	  ["light","lamp","Lights",{"name":"lights"}]]},
+	"hub":{"slotType":["part","aux"],"slots2":[["name","allowTypes","default"],["outer",["rim"],"ring"]]},
+	"ring":{"slotType":"rim","flexbodies":[["circle",["wheel_LF"],{"pos":{"z":"$height"}}]]},
+	"plain":{"slotType":"rim","flexbodies":[["plain",[]]]},
+	"old":{"slotType":["part","external"],"slots":[["trim","old_trim"]],"flexbodies":[["old_hub",[]]]},
+	"old_trim":{"slotType":"trim","flexbodies":[["extra",[]]]},
+	"lamp":{"slotType":"light","flexbodies":[["lamp",[]]]},
+	"wrong_type":{"slotType":"part","flexbodies":[["wrong",[]]]},
+	"other":{"slotType":"main","flexbodies":[["other",[]]]}
+	}''')
+	zip.close()
+	var pack:=Pack.new()
+	var diag:=Report.new()
+	var beam:=Beam.new()
+	expect(pack.open(path,"car",diag) and beam.read(pack,Builder.new(pack)),"read repeated named slots")
+	expect(beam.keep.has("circle") and beam.keep.has("lamp") and beam.keep.size()==2,
+		"mainPartName, named slots, stale child removal, incompatible PC part falls back to default")
+	var copies:Array=beam.transforms.get("circle",[])
+	expect(copies.size()==2 and copies[0].origin.is_equal_approx(Vector3(.84,-1.1,.32)) and copies[1].origin.is_equal_approx(Vector3(.8,1.2,.32)),
+		"each slot placement reaches nested flexbodies with local variables, PC overrides and no sibling bleed")
+	expect(beam.vehicle.label("circle",0,"spoke")=="wheel_fl_spoke","JBeam wheel_LF group and FL mesh use the same axle")
+	expect(beam.vehicle.paint_slots[0].get("baseColor",[])[1]==1,"explicit PC color precedes default palette")
+	DirAccess.remove_absolute(path)
+
 func test_audio(base:String) -> void:
 	var quiet:=PackedByteArray()
 	quiet.resize(4096)
@@ -235,6 +274,7 @@ func _init() -> void:
 	test_dae_markup(base)
 	test_bound_texture(base)
 	test_beam(base)
+	test_named_slots(base)
 	test_audio(base)
 	print("stage2 vehicle: ",checks," checks, ",failures," failures")
 	quit(1 if failures else 0)

@@ -10,11 +10,11 @@ var declared:={}
 var keep:={}
 var transforms:={}
 var observed:={}
-var found_parts:={}
 var parts:={}
 var resolved_types:={}
 var known_slots:={}
 var active_graph:=false
+var filter_common:=false
 var paints:={}
 var by_file:={}
 var patterns:RegEx
@@ -94,6 +94,7 @@ func read(source, output) -> bool:
 	patterns.compile('"[^"\\\\]*(?:\\\\.[^"\\\\]*)*"|//[^\\r\\n]*|/\\*(?s:.*?)\\*/|\\s+|[\\[\\]{}:,]|[^\\s"\\[\\]{}:,/]+')
 	var configs:=[]
 	var tables:=[]
+	var shared_tables:=[]
 	var surfaces:=[]
 	var legacy:=preload("res://mods/legacy_materials.gd").new()
 	var preferred:=""
@@ -105,7 +106,9 @@ func read(source, output) -> bool:
 		if low.get_extension() in ["dds","png","jpg","jpeg"]:
 			by_file[base]=path if not by_file.has(base) else ""
 		if low.ends_with(".pc"): configs.append(path)
-		if low.ends_with(".jbeam"): tables.append(path)
+		if low.ends_with(".jbeam"):
+			if "/vehicles/common/" in ("/"+low): shared_tables.append(path)
+			else: tables.append(path)
 		if base.ends_with("materials.json"): surfaces.append(path)
 		if base.ends_with("materials.cs"): legacy.read(self,path)
 		if base=="info.json" and not "/mod_info/" in ("/"+low):
@@ -144,9 +147,8 @@ func read(source, output) -> bool:
 		if chosen is Dictionary:
 			for slot in chosen:
 				if not slot is String or not chosen[slot] is String: continue
-				if slot in ["format","model","license","name"]: continue
+				if slot in ["format","model","license","name","mainPartName"]: continue
 				parts[slot]=chosen[slot]
-				if chosen[slot] and chosen[slot].to_lower()!="none": selected[chosen[slot]]=true
 		if configs.size()>1: report.warn("Комплектация · "+main.get_file())
 	# Single-configuration exports may only supply paints in info.json.
 	vehicle.configure(info,spec,conf)
@@ -165,28 +167,43 @@ func read(source, output) -> bool:
 	# Retain only declarative mesh/slot/camera metadata, not physics tables.
 	# Resolve explicit PC values before following known slot defaults.
 	var records_by_part:={}
+	var complete:=true
+	tables.append_array(shared_tables)
 	for path in tables:
 		if pack.job.cancelled(): return false
+		var shared:bool="/vehicles/common/" in ("/"+path.to_lower())
 		var records:=parse(path)
+		if not records: complete=false
 		for key in records:
 			var part=records[key]
 			if not part is Dictionary or not key is String: continue
-			found_parts[key]=true
 			if records_by_part.size()>=16000: return report.fail("Слишком много описаний деталей JBeam.")
 			if records_by_part.has(key):
 				report.warn("Повторное описание детали JBeam · "+key.left(96))
 				continue
-			records_by_part[key]={"slotType":part.get("slotType",""),"slots":part.get("slots",[]),
-				"slots2":part.get("slots2",[]),"flexbodies":part.get("flexbodies",[]),"camerasInternal":part.get("camerasInternal",[])}
-	resolve_defaults(records_by_part)
+			records_by_part[key]={"common":shared,"slotType":part.get("slotType",""),"slots":part.get("slots",[]),
+				"slots2":part.get("slots2",[]),"variables":part.get("variables",[]),"flexbodies":part.get("flexbodies",[]),"camerasInternal":part.get("camerasInternal",[])}
+	if not resolve_defaults(records_by_part,conf.get("mainPartName",parts.get("main",""))): return false
+	# A shared parts library can describe hundreds of unrelated variants.
+	# Treat it as a library only when the local vehicle has a readable graph.
+	if active_graph and complete:
+		for key in selected:
+			var part:Dictionary=records_by_part[key]
+			if not part.common and part.flexbodies is Array and part.flexbodies:
+				filter_common=true
+				break
+	for key in records_by_part:
+		var part:Dictionary=records_by_part[key]
+		if part_included(key,part): vehicle.defaults(part.variables)
 	for key in records_by_part:
 		if pack.job.cancelled(): return false
 		var part:Dictionary=records_by_part[key]
-		var include:=part_included(key,part.slotType)
+		var include:=part_included(key,part)
 		if include: vehicle.cameras(part.camerasInternal)
 		if not part.flexbodies is Array: continue
 		var inherited:={}
 		for row in part.flexbodies:
+			if pack.job.cancelled(): return false
 			if row is Dictionary:
 				merge_options(inherited,row)
 				continue
@@ -194,123 +211,163 @@ func read(source, output) -> bool:
 			var name:String=row[0].to_lower()
 			declared[name]=true
 			if not include: continue
-			keep[name]=true
-			var op:=inherited.duplicate(true)
-			for i in range(2,row.size()):
-				if row[i] is Dictionary: merge_options(op,row[i])
-			var pos:=axis(op.get("pos"),Vector3.ZERO)
-			var rot:=axis(op.get("rot"),Vector3.ZERO)*(PI/180.0)
-			var scale:=axis(op.get("scale"),Vector3.ONE)
-			if is_zero_approx(scale.x) or is_zero_approx(scale.y) or is_zero_approx(scale.z):
-				report.warn("Нулевой масштаб детали JBeam · "+name.left(96))
-				continue
-			if not transforms.has(name): transforms[name]=[]
-			var placement:=Transform3D(Basis.from_euler(rot).scaled_local(scale),pos)
-			var index:int=transforms[name].find(placement)
-			if index<0:
-				if transforms[name].size()>=64: return report.fail("Слишком много копий детали · "+name)
-				index=transforms[name].size()
-				transforms[name].append(placement)
-			vehicle.remember_group(name,index,row[1] if row.size()>1 else [])
+			for options in selected.get(key,[{}]):
+				var op:Dictionary=options.duplicate(true)
+				merge_options(op,inherited)
+				for i in range(2,row.size()):
+					if row[i] is Dictionary: merge_options(op,row[i])
+				if not place(name,op,row[1] if row.size()>1 else []): return false
 
 	if vehicle.eye!=null: builder.doc.asset["extras"]={"modrive_eyes":vehicle.eye}
-	for id in selected:
-		if not found_parts.has(id): report.warn("Нет описания детали JBeam · "+str(id).left(96))
 	if tables and not declared: report.warn("Нет читаемых flexbodies. Использованы видимые сетки DAE.")
 	return not report.error
 
-# Never infer a slot choice from an expression or override an explicit empty
-# PC slot. Only follow defaults on main/selected parts. If metadata is
-# incomplete, preserve unclassified geometry rather than deleting it.
-func resolve_defaults(records:Dictionary) -> void:
+func place(name:String,op:Dictionary,groups) -> bool:
+	var pos:=axis(op.get("pos"),Vector3.ZERO)
+	var rot:=axis(op.get("rot"),Vector3.ZERO)*(PI/180.0)
+	var scale:=axis(op.get("scale"),Vector3.ONE)
+	if is_zero_approx(scale.x) or is_zero_approx(scale.y) or is_zero_approx(scale.z):
+		report.warn("Нулевой масштаб детали JBeam · "+name.left(96))
+		return true
+	keep[name]=true
+	if not transforms.has(name): transforms[name]=[]
+	var placement:=Transform3D(Basis.from_euler(rot).scaled_local(scale),pos)
+	var index:int=transforms[name].find(placement)
+	if index<0:
+		if transforms[name].size()>=64: return report.fail("Слишком много копий детали · "+name)
+		index=transforms[name].size()
+		transforms[name].append(placement)
+	vehicle.remember_group(name,index,groups)
+	return true
+
+# A PC addresses a slot by name. Its type can be shared by several slots.
+# Traverse reachable parts with inherited placement data, including repeated
+# instances of one part. A stale PC choice below an inactive trim is not a root.
+func resolve_defaults(records:Dictionary,main_part) -> bool:
 	var all_slots:={}
+	var roots:=[]
+	var shared_roots:=[]
 	for key in records:
+		if pack.job.cancelled(): return false
+		var slot=records[key].slotType
+		if (slot is String and slot=="main") or (slot is Array and "main" in slot):
+			if records[key].common: shared_roots.append(key)
+			else: roots.append(key)
 		var rows:=slot_rows(records[key])
 		all_slots[key]=rows
 		for row in rows:
-			var name:String=row.name
-			known_slots[name]=true
+			known_slots[row.name]=true
 			for alias in row.types: known_slots[alias]=true
-	var visited:={}
-	for iteration in 32:
-		var changed:=false
-		for key in records:
-			var slot=records[key].slotType
-			if visited.has(key) or not (selected.has(key) or (slot is String and slot=="main") or (slot is Array and "main" in slot)): continue
-			visited[key]=true
-			active_graph=true
-			changed=true
-			for row in all_slots[key]:
-				add_default(row.name,row.default)
-				if parts.has(row.name):
-					for alias in row.types: resolved_types[alias]=true
-		if not changed: return
-	report.warn("Превышена глубина дерева слотов JBeam.")
+	if not roots: roots=shared_roots
+	if main_part is String and main_part in roots: roots=[main_part]
+	active_graph=not roots.is_empty()
+	var queue:=[]
+	for root in roots: enqueue(queue,root,{},0)
+	for name in parts:
+		if active_graph and (name=="main" or known_slots.has(name)): continue
+		var key:String=parts[name]
+		if key and key.to_lower()!="none":
+			if records.has(key): enqueue(queue,key,{},0)
+			else: report.warn("Нет описания детали JBeam · "+key.left(96))
+	var cursor:=0
+	while cursor<queue.size():
+		if pack.job.cancelled(): return false
+		var current:Array=queue[cursor]
+		cursor+=1
+		for row in all_slots[current[0]]:
+			var choice=parts.get(row.name,row.default)
+			if not choice is String or choice.begins_with("$"): continue
+			for alias in row.types: resolved_types[alias]=true
+			if not choice or choice.to_lower()=="none": continue
+			if not fits_slot(records,choice,row.types):
+				report.warn("Нет подходящей детали JBeam · "+choice.left(96))
+				choice=row.default
+				if not choice is String or not fits_slot(records,choice,row.types): continue
+			var options:Dictionary=current[1].duplicate(true)
+			merge_options(options,row.options)
+			if not enqueue(queue,choice,options,current[2]+1): return false
+	return true
+
+func enqueue(queue:Array,key:String,options:Dictionary,depth:int) -> bool:
+	if not selected.has(key): selected[key]=[]
+	if options in selected[key]: return true
+	if depth>50 or queue.size()>=32768 or selected[key].size()>=64:
+		return report.fail("Превышена сложность дерева слотов JBeam · "+key.left(96))
+	selected[key].append(options)
+	queue.append([key,options,depth])
+	return true
+
+static func fits_slot(records:Dictionary,key:String,types:Array) -> bool:
+	if not records.has(key): return false
+	var slot=records[key].slotType
+	if not slot or not types: return true
+	if slot is Array:
+		for item in slot:
+			if item in types: return true
+		return false
+	return slot in types
 
 static func slot_rows(part:Dictionary) -> Array:
 	var result:=[]
-	if part.slots is Array:
-		for row in part.slots:
-			if row is Array and row.size()>=2 and row[0] is String and row[0] and row[0]!="type":
-				result.append({"name":row[0],"default":row[1],"types":[]})
-	if part.slots2 is Array:
-		var headers:=[]
-		for row in part.slots2:
-			if row is Array and row.size()>1 and row[0] is String and row[0]=="name":
-				headers=row
-				continue
+	for section in ["slots","slots2"]:
+		if not part[section] is Array: continue
+		var headers:=[] if section=="slots2" else ["type","default","description"]
+		var inherited:={}
+		for row in part[section]:
 			var item:Dictionary={}
 			if row is Dictionary:
+				if not row.has("name") and not row.has("type"):
+					merge_options(inherited,row)
+					continue
 				item=row
-			elif row is Array and not headers.is_empty():
-				for i in mini(headers.size(),row.size()):
-					if headers[i] is String: item[headers[i]]=row[i]
+			elif row is Array and row.size()>1:
+				if row[0] is String and row[0] in ["name","type"]:
+					headers=row
+					continue
+				for i in row.size():
+					if row[i] is Dictionary: item.merge(row[i],true)
+					elif i<headers.size() and headers[i] is String: item[headers[i]]=row[i]
 			var name=item.get("name",item.get("type",""))
-			if not name is String or not name: continue
-			var types:=PackedStringArray()
+			if not name is String or not name or name.begins_with("$"): continue
+			var types:=[]
+			if item.get("type") is String: types.append(item.type)
 			if item.get("allowTypes") is Array:
 				for value in item.allowTypes:
 					if value is String: types.append(value)
-			result.append({"name":name,"default":item.get("default",item.get("defaultPart","")),"types":types})
+			var options:=inherited.duplicate(true)
+			merge_options(options,item)
+			result.append({"name":name,"default":item.get("default",item.get("defaultPart","")),"types":types,"options":options})
 	return result
 
-func add_default(slot:String,part) -> void:
-	if not slot or not part is String or parts.has(slot) or slot.begins_with("$") or part.begins_with("$"): return
-	parts[slot]=part
-	if part and part.to_lower()!="none": selected[part]=true
-
-func part_included(key:String,slot) -> bool:
+func part_included(key:String,part:Dictionary) -> bool:
 	if selected.has(key): return true
-	if slot is String: return slot_unresolved(slot)
-	if slot is Array:
-		for item in slot:
-			if item is String and slot_unresolved(item): return true
-		return slot.is_empty()
+	if filter_common and part.common: return false
+	var slot=part.slotType
+	# Keep geometry without a local slot declaration. Additional aliases on
+	# a disabled part are not independent reasons to include it.
+	for name in slot if slot is Array else [slot]:
+		if not name is String: continue
+		if parts.has(name) or resolved_types.has(name): return false
+		if active_graph and (name=="main" or known_slots.has(name)): return false
 	return true
-
-func slot_unresolved(slot:String) -> bool:
-	# A slot declared only by inactive alternatives is not an unspecified
-	# choice: the whole branch is inactive. Keep unknown external slots
-	# when local metadata cannot establish their reachability.
-	return slot=="main" or (not parts.has(slot) and not resolved_types.has(slot) and not (active_graph and known_slots.has(slot)))
 
 static func merge_options(target:Dictionary,source:Dictionary) -> void:
 	for key in ["pos","rot","scale"]:
 		var value=source.get(key)
+		if not value is Dictionary and not (value is Array and value.size()==3): continue
 		var out:Dictionary=target.get(key,{})
-		if value is Dictionary:
-			for coord in ["x","y","z"]:
-				if value.has(coord): out[coord]=value[coord]
-		elif value is Array and value.size()==3:
-			for i in 3: out[["x","y","z"][i]]=value[i]
-		else: continue
+		for i in 3:
+			var coord:String=["x","y","z"][i]
+			var v=value.get(coord) if value is Dictionary else value[i]
+			if v is float or v is int or (v is String and v.length()<=128): out[coord]=v
 		target[key]=out
 
-static func axis(raw, fallback:Vector3) -> Vector3:
+func axis(raw, fallback:Vector3) -> Vector3:
 	if not raw is Dictionary and not (raw is Array and raw.size()==3): return fallback
 	var result:=fallback
 	for i in 3:
 		var v=raw.get(["x","y","z"][i]) if raw is Dictionary else raw[i]
+		if v is String and v.begins_with("$") and not v.begins_with("$="): v=vehicle.variables.get(v)
 		if (v is float or v is int) and is_finite(v) and absf(v)<10000: result[i]=v
 	return result
 
