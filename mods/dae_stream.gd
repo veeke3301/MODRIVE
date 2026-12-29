@@ -20,9 +20,6 @@ func open(source,path:String) -> PackedByteArray:
 	file=path
 	var disk:String=pack.path
 	var size:int=pack.byte_size(path)
-	if size>pack.job.budget*4:
-		pack.report.fail("DAE превышает суммарный бюджет обработки · "+path)
-		return PackedByteArray()
 	if pack.zip:
 		temp=disk.get_base_dir().path_join(".dae-working")
 		var folder:=DirAccess.open(temp.get_base_dir())

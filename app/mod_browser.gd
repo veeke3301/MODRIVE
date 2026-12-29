@@ -146,13 +146,16 @@ func inspect_files(paths:PackedStringArray) -> void:
 		if not items:
 			failed+=1
 			app.add_result(path,"")
+		var single_car:bool=items.size()>1 and items.all(func(it):return it.choice.get("pc","") and it.choice.get("folder","")==items[0].choice.get("folder",""))
+		var picked:=false
 		for c in items:
 			if cards.size()>=128: break
 			if replacement and c.kind!=store.catalog[replacement].type: continue
 			if replacement and c.choice.has("manifest") and c.id!=replacement: continue
 			if seen.has(c.id): continue
 			seen[c.id]=true
-			c.selected=(not c.duplicate) if not replacement else cards.is_empty()
+			c.selected=(not c.duplicate and not (single_car and picked)) if not replacement else cards.is_empty()
+			if c.selected: picked=true
 			cards.append(c)
 		if cards.size()>=128 and (app.import_queue or items.size()>1):
 			app.import_details.append("За один раз можно выбрать до 128 позиций.")
@@ -200,7 +203,8 @@ func commit() -> void:
 	await stop_preview()
 	while app.import_queue and not cancelled:
 		var item:Dictionary=app.import_queue.pop_front()
-		var id:String=await store.install_choice(item,get_tree(),replacement)
+		var last_copy:bool=not app.import_queue.any(func(next):return next.source==item.source)
+		var id:String=await store.install_choice(item,get_tree(),replacement,last_copy)
 		app.add_result(item.title,id)
 		if id:
 			installed.append(id)

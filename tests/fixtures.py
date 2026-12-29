@@ -369,3 +369,19 @@ package("bad_ter.zip", {folder+"road.ter":ter[:12]})
 (OUT/'small_gt.glb').write_bytes(glb(.4,.55,.72, scenes=[dict(nodes=[0,1])],
     nodes=[dict(name='wheel_FL', mesh=0, translation=[0,0,.2]),
            dict(name='wheel_RL', mesh=0, translation=[0,0,-.2])]))
+
+# Old material syntax is data only. Screen the declaration and ignore any command.
+package("classic.zip", {
+    beam+"body.dae":dae(["chassis"],.9,1.25),beam+"paint.dds":dds(),
+    beam+"info.json":'{"default_pc":"custom"}',
+    beam+"custom.pc":"{}",beam+"Stock.pc":'{"colors":[[0.25,0.5,0.75,1.4]]}',
+    beam+"materials.cs":'''singleton Material(old)
+{
+  mapTo = "paint";
+  diffuseMap[0] = "vehicles/common/null.dds";
+  diffuseMap[2] = "vehicles/example/paint.png";
+  instanceDiffuse[2] = true;
+  translucent = "1";
+  translucentBlendOp = "None";
+  unknown("ignored");
+};'''})

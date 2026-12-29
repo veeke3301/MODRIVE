@@ -15,7 +15,7 @@ func _init(plan:Dictionary, task, diagnostics, available:int) -> void:
 	job=task
 	report=diagnostics
 
-func process(part:Dictionary,j:Dictionary,spans:Array,source:PackedByteArray) -> bool:
+func process(part:Dictionary,j:Dictionary,spans:Array,source) -> bool:
 	var mode:=int(part.get("mode",4))
 	var vertex_count:=int(j.accessors[int(part.attributes.POSITION)].count)
 	var count:=vertex_count
@@ -35,6 +35,12 @@ func process(part:Dictionary,j:Dictionary,spans:Array,source:PackedByteArray) ->
 		var maximum:=(count-2)*3
 		if maximum>remaining or maximum*4+extra.size()>job.budget/2 or j.accessors.size()>=9000 or j.bufferViews.size()>=9000:
 			return report.fail("Недостаточно памяти для развёртки треугольников GLB.")
+	if source is RefCounted and width:
+		var length:=(count-1)*stride+width
+		if length>job.budget/2: return report.fail("Слишком большой блок индексов GLB.")
+		source=source.slice(at,at+length)
+		if source.size()!=length: return report.fail("Чтение индексов GLB прервано.")
+		at=0
 	var result:=PackedInt32Array()
 	var first:=0
 	var prev:=0

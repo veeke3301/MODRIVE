@@ -19,6 +19,15 @@ func configure(info:Dictionary, spec:Dictionary, pc:Dictionary) -> void:
 		var key=spec.get(field,info.get(field,fallback))
 		if key is String and palette is Dictionary and palette.get(key) is Dictionary:
 			paint_slots[i]=palette[key]
+			continue
+		var colors=pc.get("colors",[])
+		if colors is Array and colors.size()>i and colors[i] is Array and colors[i].size()>=3:
+			paint_slots[i]={"baseColor":colors[i]}
+		elif i==0:
+			var table=info.get("colors",{})
+			var label=spec.get("default_color",info.get("default_color",""))
+			if label is String and table is Dictionary and table.get(label) is String:
+				paint_slots[i]={"baseColor":preload("res://mods/legacy_materials.gd").color(table[label])}
 
 # Read just a literal coordinate or the exact exporter idiom
 # "$=0.25 + ($dashCamX or 0)". No general-purpose expression parser.

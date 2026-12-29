@@ -3,14 +3,19 @@ const Builder = preload("res://mods/vehicle_builder.gd")
 const Kn5 = preload("res://mods/kn5_reader.gd")
 const Dae = preload("res://mods/dae_reader.gd")
 const Beam = preload("res://mods/beam_config.gd")
-const REVISION := "v3"
+const REVISION := "v4"
 
 func cache_path(directory:String, pack) -> String:
 	# Native models use only data inside their immutable source. The generated
 	# identifier includes its SHA-256 prefix, covering textures and configuration.
 	return directory.path_join(pack.manifest.id+"."+REVISION+("-max" if pack.job.maximum else "")+".glb")
 
+func cached_format(pack) -> bool:
+	return pack.native or (pack.manifest.type!="library" and pack.manifest.get("model","").get_extension().to_lower()=="glb" and preload("res://mods/model_file.gd").needed(pack,pack.manifest.model))
+
 func convert(pack) -> PackedByteArray:
+	if not pack.native:
+		return preload("res://mods/glb_converter.gd").new().prepare_file(pack)
 	var builder:=Builder.new(pack)
 	var empty:=PackedByteArray()
 	if pack.models[0].get_extension().to_lower()=="kn5":

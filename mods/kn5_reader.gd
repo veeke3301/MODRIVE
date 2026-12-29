@@ -1,6 +1,7 @@
 extends RefCounted
 ## Static geometry and embedded images from ordinary, unprotected KN5 v5/v6.
-var data:PackedByteArray
+const Disk=preload("res://mods/model_file.gd")
+var data
 var at:=0
 var bad:=false
 var pack
@@ -22,7 +23,7 @@ func take(count:int) -> int:
 func u32(max_value:=0xffffffff) -> int:
 	var pos:=take(4)
 	if pos<0: return 0
-	var n:=data.decode_u32(pos)
+	var n:int=data.decode_u32(pos)
 	if n>max_value:
 		bad=true
 		return 0
@@ -30,7 +31,7 @@ func u32(max_value:=0xffffffff) -> int:
 
 func flag() -> bool:
 	var pos:=take(1)
-	return pos>=0 and data[pos]!=0
+	return pos>=0 and (data.flag(pos) if data is RefCounted else data[pos]!=0)
 
 func string() -> String:
 	var n:=u32(2048)
@@ -46,7 +47,16 @@ func read(source, output) -> bool:
 	report=source.report
 	builder=output
 	file=pack.models[0]
+	if Disk.needed(pack,file):
+		var disk:=Disk.new()
+		data=disk
+		var ok:=disk.open(pack,file) and parse_model()
+		disk.close()
+		return ok and not report.error
 	data=pack.bytes(file)
+	return parse_model()
+
+func parse_model() -> bool:
 	if data.size()<14 or data.slice(0,6).get_string_from_ascii()!="sc6969":
 		return report.fail("Не найдена открытая сигнатура KN5 · "+file)
 	at=6
@@ -59,7 +69,9 @@ func read(source, output) -> bool:
 		var length:=u32(data.size())
 		var pos:=take(length)
 		if bad: return report.fail("Повреждена таблица текстур KN5 · "+file)
-		if active and length: images[key]=Vector2i(pos,pos+length)
+		if active and length:
+			if length<=pack.job.budget: images[key]=[pos,pos+length]
+			else: report.warn("Для встроенной текстуры KN5 не хватает памяти · "+key.left(96))
 	for i in u32(2048):
 		var m:={"name":string(),"shader":string(),"alpha":flag(),"cut":flag(),"maps":{}}
 		take(4) # depth mode
@@ -67,7 +79,7 @@ func read(source, output) -> bool:
 			var key:=string().to_lower()
 			var p:=take(40)
 			if bad: break
-			var value:=data.decode_float(p)
+			var value:float=data.decode_float(p)
 			if not is_finite(value): continue
 			if key=="kspecularexp" or key=="ksspecularexp":
 				m["rough"]=clampf(sqrt(2.0/(maxf(value,0.0)+2.0)),0.06,1)
@@ -102,8 +114,8 @@ func resolve(m:Dictionary) -> Dictionary:
 				continue
 		var embedded:="kn5:"+key
 		if images.has(key):
-			var span:Vector2i=images[key]
-			if not builder.textures.has(embedded): builder.image(embedded,data.slice(span.x,span.y))
+			var span:Array=images[key]
+			if not builder.textures.has(embedded): builder.image(embedded,data.slice(span[0],span[1]))
 			m[slot]=builder.textures[embedded]
 		else: report.warn("Нет текстуры KN5 · "+key)
 	m.maps.clear()
@@ -155,6 +167,7 @@ func mesh(pose:Transform3D, enabled:bool, kind:int, label:String) -> bool:
 	if bad or n%3 or material>=materials.size(): return false
 	if not enabled or not shown or not renderable or not n or data.decode_float(lod)>0.01: return true
 	if absf(pose.basis.determinant())<0.0000001: return report.fail("Вырожденная матрица KN5 · "+label)
+	if count*32+n*4>pack.job.budget: return report.fail("Недостаточно памяти для сетки KN5 · "+label)
 	var normal_matrix:=pose.basis.inverse().transposed()
 	var pos:=PackedVector3Array()
 	var normal:=PackedVector3Array()

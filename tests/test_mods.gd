@@ -307,6 +307,21 @@ func test_import_pipeline(dir:String) -> void:
 	expect(store.last_report.error.contains("отмен") and store.catalog.size()==2 and not FileAccess.file_exists(store.directory.path_join(".installing")),"cancel cleanup")
 	expect(await store.install_async(dir.path_join("mixed.zip"),"car",self)!="","retry after cancellation")
 
+	var disk:=Store.new(dir.path_join("paged"))
+	disk.job=Store.Job.new()
+	disk.job.budget=32*1048576
+	var packed_id:=disk.finish(disk.prepare(dir.path_join("uniform.zip"),"car",disk.job))
+	expect(packed_id!="" and not disk.last_report.error,"rigged GLB from a bounded disk window")
+	expect(not Array(DirAccess.get_files_at(disk.directory)).any(func(f):return f.begins_with(".model-working-")),"release the model scratch file")
+	var options:=await disk.inspect(dir.path_join("classic.zip"),self)
+	expect(options.size()==2 and "Stock" in options[0].title,"show stock before the custom default")
+	var classic:=await disk.install_choice(options[0],self,"",true)
+	expect(classic and not FileAccess.file_exists(options[0].source) and FileAccess.file_exists(dir.path_join("classic.zip")),"adopt only the private review file")
+	var painted:=disk.load_mod(classic) if classic else null
+	var legacy=painted.get_child(0).get_child(0).get_active_material(0) if painted else null
+	expect(legacy and legacy.albedo_texture and legacy.albedo_color.r<legacy.albedo_color.b and legacy.transparency==0,"legacy color, mapped DDS and opaque paint")
+	if painted: painted.free()
+	disk.discard()
 	var high:=store.install(dir.path_join("uniform.zip"),"car")
 	expect(high and "скелета" in store.last_report.describe(),"valid >500:1 deflate stream")
 	var wide:=store.load_mod(high) if high else null
@@ -525,7 +540,7 @@ func test_collection(dir:String) -> void:
 		var thumbnail:=folder.path_join(test_id+".preview.png")
 		FileAccess.open(thumbnail,FileAccess.WRITE).store_8(1)
 		expect(Store.Storage.remove(store,[test_id,"../collection"])==1,"delete exactly one selected trim")
-		expect(not FileAccess.file_exists(thumbnail) and not FileAccess.file_exists(folder.path_join(test_id+".v3.glb")) and adjacent==Store.Storage.bytes(store,ids[0]),"remove private derivatives only")
+		expect(not FileAccess.file_exists(thumbnail) and not FileAccess.file_exists(folder.path_join(test_id+"."+store.vehicle.REVISION+".glb")) and adjacent==Store.Storage.bytes(store,ids[0]),"remove private derivatives only")
 		expect(Store.Storage.remove(store,ids)==6 and FileAccess.get_sha256(source)==sha,"bulk deletion leaves Downloads intact")
 		expect(not Store.new(folder).catalog and not store.labels.has_section_key("choice",test_id),"deletion survives reboot")
 	var manifest_cards:=await store.inspect(dir.path_join("bundle.zip"),self)

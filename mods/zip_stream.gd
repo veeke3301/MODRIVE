@@ -9,6 +9,8 @@ var path := ""
 var job
 var report
 var expanded_total := 0
+var streamed_total:=0
+var stream_budget:=0
 
 static func safe_name(s:String) -> bool:
 	if s.is_empty() or s.length()>768 or s.contains("\\") or s.contains(":"): return false
@@ -23,6 +25,7 @@ func open(file:String, src:FileAccess, task, diagnostics) -> bool:
 	job=task
 	report=diagnostics
 	var length := src.get_length()
+	stream_budget=maxi(job.budget*4,mini(length,16*1024*1048576)*8)
 	var begin := maxi(0,length-65557)
 	src.seek(begin)
 	var tail := src.get_buffer(length-begin)
@@ -126,20 +129,30 @@ func read(name:String, cap:int, sink:FileAccess=null) -> PackedByteArray:
 	var entry:Dictionary=entries[name]
 	# A uniform texture may be extremely compressible. Bound actual output, not
 	# ratios. The consumer, the per-file allowance and the session all have limits.
-	var ceiling:=mini(cap,job.budget*4 if sink else job.budget)
-	if entry.size>ceiling:
-		report.fail("Размер %.1f МиБ превышает доступные %.1f МиБ · %s" % [entry.size/1048576.0,ceiling/1048576.0,name])
-		return empty
-	if not sink and entry.size>8388608 and not job.headroom(entry.size*2):
-		report.fail("Недостаточно свободной ОЗУ · "+name)
-		return empty
-	if entry.bytes>job.budget*(4 if sink else 2):
-		report.fail("Слишком большой объём входных данных ZIP · "+name)
-		return empty
-	if entry.size>job.budget*4-expanded_total:
-		report.fail("Суммарный объём извлекаемых ресурсов превышает бюджет · "+name)
-		return empty
-	expanded_total+=entry.size
+	if sink:
+		# A large stored mesh can pass through a small buffer. Limit disk writes
+		# by free space and bound the work of compressed data separately.
+		var dir:=DirAccess.open(sink.get_path().get_base_dir())
+		var allowance:=maxi(job.budget*4,mini(entry.bytes,16*1024*1048576)*8)
+		if entry.size>cap or entry.size>allowance or entry.size>stream_budget-streamed_total or entry.bytes>stream_budget:
+			report.fail("Превышен бюджет потоковой распаковки · "+name)
+			return empty
+		if not dir or not job.fits_disk(dir.get_space_left(),entry.size):
+			report.fail("Не хватает места для распаковки · "+name)
+			return empty
+		streamed_total+=entry.size
+	else:
+		var ceiling:=mini(cap,job.budget)
+		if entry.size>ceiling:
+			report.fail("Размер %.1f МиБ превышает доступные %.1f МиБ · %s" % [entry.size/1048576.0,ceiling/1048576.0,name])
+			return empty
+		if entry.size>8388608 and not job.headroom(entry.size*2):
+			report.fail("Недостаточно свободной ОЗУ · "+name)
+			return empty
+		if entry.bytes>job.budget*2 or entry.size>job.budget*4-expanded_total:
+			report.fail("Суммарный объём извлекаемых ресурсов превышает бюджет · "+name)
+			return empty
+		expanded_total+=entry.size
 	var f := FileAccess.open(path,FileAccess.READ)
 	if not f:
 		report.fail("Архив недоступен.")
@@ -175,7 +188,7 @@ func read(name:String, cap:int, sink:FileAccess=null) -> PackedByteArray:
 			var trailer := PackedByteArray()
 			trailer.resize(9)
 			trailer.encode_u32(0,entry.crc)
-			trailer.encode_u32(4,entry.size)
+			trailer.encode_u32(4,entry.size&U32)
 			input.append_array(trailer) # Last byte must remain unread at stream end.
 		var used := 0
 		while used<input.size():
@@ -193,14 +206,14 @@ func read(name:String, cap:int, sink:FileAccess=null) -> PackedByteArray:
 				written+=avail
 				if sink:
 					if not sink.store_buffer(decoded[1]):
-						report.fail("Не удалось записать временную DAE.")
+						report.fail("Не удалось записать временную модель.")
 						return empty
 					if written/(8*1048576)!=(written-avail)/(8*1048576):
 						var dir:=DirAccess.open(sink.get_path().get_base_dir())
 						if not dir or not job.fits_disk(dir.get_space_left(),entry.size-written):
-							report.fail("Недостаточно места для распаковки DAE.")
+							report.fail("Недостаточно места для распаковки модели.")
 							return empty
-						job.step("Распаковка рельефа" if name.to_lower().ends_with(".ter") else "Распаковка DAE",50+int(10*written/maxi(1,entry.size)))
+						job.step("Распаковка рельефа" if name.to_lower().ends_with(".ter") else "Распаковка "+name.get_extension().to_upper(),50+int(10*written/maxi(1,entry.size)))
 				else: out.append_array(decoded[1])
 				if out.size()>=12 and out.size()-avail<12 and name.get_extension().to_lower()=="glb":
 					if out.decode_u32(0)!=0x46546c67 or out.decode_u32(4)!=2 or out.decode_u32(8)!=entry.size:

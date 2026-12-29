@@ -28,6 +28,7 @@ var maximum:=false
 var job
 var worker:Thread
 var staging:=[]
+var reviewed:={}
 
 func cleanup() -> void:
 	for filename in [".installing",".converting",".dae-working","labels.cfg.tmp",".terrain-working"]:
@@ -121,7 +122,7 @@ func instantiate(pack, report, prepared:Dictionary={}) -> Node3D:
 	if prepared.has("state"):
 		root=assets.decoders.glb.scene(prepared.state,report)
 		prepared.erase("state")
-	elif pack.native:
+	elif vehicle.cached_format(pack):
 		root=vehicle.load_scene(pack,directory,assets.decoders.glb,textures)
 	else:
 		root=assets.convert(m.model,pack.bytes(m.model),report,textures)
@@ -162,11 +163,16 @@ func install(source:String, kind:String) -> String:
 	job=Job.new(maximum)
 	return finish(prepare(source,kind,job))
 
-func install_async(source:String, kind:String, tree:SceneTree, choice:={}, replace:="") -> String:
+func install_async(source:String, kind:String, tree:SceneTree, choice:={}, replace:="", consume_review:=false) -> String:
 	if job: return ""
 	job=Job.new(maximum)
+	# Only the final consumer of a private, already hashed copy may rename it.
+	# External paths, including Android document URIs, always go through copy().
+	if consume_review and source in staging and reviewed.has(source):
+		job.fingerprint=reviewed[source]
+		reviewed.erase(source)
 	worker=Thread.new()
-	if worker.start(prepare.bind(source,kind,job,choice,replace))!=OK:
+	if worker.start(prepare.bind(source,kind,job,choice,replace,false,not job.fingerprint.is_empty()))!=OK:
 		last_report=Report.new()
 		last_report.fail("Не удалось запустить фоновый импорт.")
 		job=null
@@ -176,11 +182,11 @@ func install_async(source:String, kind:String, tree:SceneTree, choice:={}, repla
 	return finish(worker.wait_to_finish())
 
 # No active nodes or shared catalog mutations on this worker.
-func prepare(source:String, kind:String, task, choice:={}, replace:="", preview:=false) -> Dictionary:
+func prepare(source:String, kind:String, task, choice:={}, replace:="", preview:=false, reviewed_copy:=false) -> Dictionary:
 	var report:=Report.new()
 	var result:={"report":report,"replace":replace}
 	var pending:=directory.path_join(".installing")
-	if preview: pending=source
+	if preview or (reviewed_copy and task.fingerprint and source in staging): pending=source
 	elif not task.copy(source,pending,report): return result
 	var pack:=Pack.new()
 	if not pack.open(pending,kind,report,source.uri_decode().get_file(),task,replace,choice): return result
@@ -198,8 +204,9 @@ func prepare(source:String, kind:String, task, choice:={}, replace:="", preview:
 		if not level.read(pack,directory,true): return result
 		result["level"]=level
 	elif pack.native or (m.type!="library" and m.model.get_extension().to_lower()=="glb"):
-		var bytes:=vehicle.convert(pack) if pack.native else pack.bytes(m.model)
-		if pack.native and not preview and not bytes.is_empty() and not task.cancelled():
+		var cached:=vehicle.cached_format(pack)
+		var bytes:=vehicle.convert(pack) if cached else pack.bytes(m.model)
+		if cached and not preview and not bytes.is_empty() and not task.cancelled():
 			if not vehicle.stage(directory.path_join(".converting"),bytes,pack): return result
 		if bytes.is_empty() or report.error or task.cancelled(): return result
 		task.step("Геометрия и материалы",78)
@@ -237,7 +244,7 @@ func commit_package(plan:Dictionary) -> String:
 	if last_report.error: return ""
 	var target:=path_of(m)
 	var backup:=target+".previous"
-	var cache:=vehicle.cache_path(directory,pack) if pack.native else ""
+	var cache:=vehicle.cache_path(directory,pack) if vehicle.cached_format(pack) else ""
 	if plan.replace and DirAccess.rename_absolute(target,backup)!=OK:
 		last_report.fail("Нельзя сохранить предыдущую копию.")
 		return ""
@@ -275,6 +282,7 @@ func discard() -> void:
 	for path in staging:
 		if FileAccess.file_exists(path): DirAccess.remove_absolute(path)
 	staging.clear()
+	reviewed.clear()
 
 func existing(item:Dictionary) -> String:
 	if catalog.has(item.id): return item.id
@@ -310,6 +318,7 @@ func inspect(source:String,tree:SceneTree) -> Array:
 	if job.cancelled():
 		last_report.fail("Поиск отменён.")
 		result=[]
+	if result: reviewed[copy]=job.fingerprint
 	worker=null
 	job=null
 	return result
@@ -368,8 +377,8 @@ func level_preview(level) -> Node3D:
 			part.free()
 	return model
 
-func install_choice(item:Dictionary,tree:SceneTree,replace:="") -> String:
-	return await install_async(item.source,item.kind,tree,item.choice,replace)
+func install_choice(item:Dictionary,tree:SceneTree,replace:="",consume_review:=false) -> String:
+	return await install_async(item.source,item.kind,tree,item.choice,replace,consume_review)
 
 func reinstall(id:String,tree:SceneTree) -> String:
 	if not catalog.has(id): return ""

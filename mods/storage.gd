@@ -1,6 +1,6 @@
 extends RefCounted
 ## Only the application-owned copy and its exact, per-ID derivatives.
-const VARIANTS:=[".v2.glb",".v3.glb",".v3-max.glb",".v3.glb.tmp",".v3-max.glb.tmp",".preview.png",".terrain"]
+const VARIANTS:=[".v4.glb",".v4-max.glb",".v4.glb.tmp",".v4-max.glb.tmp",".v2.glb",".v3.glb",".v3-max.glb",".v3.glb.tmp",".v3-max.glb.tmp",".preview.png",".terrain"]
 
 static func related(base:String,id:String) -> Array:
 	var paths:=[]
@@ -45,7 +45,7 @@ static func remove(store,ids:Array) -> int:
 
 static func recover(folder:String) -> void:
 	for filename in DirAccess.get_files_at(folder):
-		if filename.begins_with(".review-") and filename.trim_prefix(".review-").is_valid_int():
+		if (filename.begins_with(".review-") and filename.trim_prefix(".review-").is_valid_int()) or (filename.begins_with(".model-working-") and filename.trim_prefix(".model-working-").is_valid_int()):
 			DirAccess.remove_absolute(folder.path_join(filename))
 		if not filename.ends_with(".mod.previous"): continue
 		var copy:=folder.path_join(filename.trim_suffix(".previous"))

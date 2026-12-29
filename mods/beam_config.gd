@@ -59,6 +59,7 @@ func read(source, output) -> bool:
 	var configs:=[]
 	var tables:=[]
 	var surfaces:=[]
+	var legacy:=preload("res://mods/legacy_materials.gd").new()
 	var preferred:=""
 	var info:={}
 	for path in pack.names:
@@ -69,6 +70,7 @@ func read(source, output) -> bool:
 		if low.ends_with(".pc"): configs.append(path)
 		if low.ends_with(".jbeam"): tables.append(path)
 		if base.ends_with("materials.json"): surfaces.append(path)
+		if base.ends_with("materials.cs"): legacy.read(self,path)
 		if base=="info.json" and not preferred and not "/mod_info/" in ("/"+low):
 			info=parse(path)
 			var pc=info.get("default_pc",info.get("defaultConfig",""))
@@ -86,7 +88,7 @@ func read(source, output) -> bool:
 		if chosen is Dictionary:
 			parts=chosen
 			for slot in chosen:
-				if chosen[slot] is String and chosen[slot]: selected[chosen[slot]]=true
+				if chosen[slot] is String and chosen[slot] and chosen[slot].to_lower()!="none": selected[chosen[slot]]=true
 		if configs.size()>1: report.warn("Комплектация · "+main.get_file())
 	for path in surfaces:
 		if pack.job.cancelled(): return false
@@ -180,6 +182,7 @@ func material(label:String, source:Dictionary, base:String) -> Dictionary:
 		desc=tuple[0]
 		base=tuple[1]
 		out["alpha"]=tuple[2]
+		out["cut"]=desc.get("alphaTest",false)==true
 	var color=desc.get("baseColor",desc.get("diffuseColor",[]))
 	if color is Array and color.size() in [3,4]:
 		var rgba:=[1.0,1.0,1.0,1.0]

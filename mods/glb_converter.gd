@@ -108,7 +108,7 @@ func static_geometry(j:Dictionary, report) -> bool:
 	if changed: report.warn("Загружена исходная форма модели без воспроизведения скелета, анимаций и морфинга.")
 	return changed
 
-func plan_images(j:Dictionary, spans:Array, data:PackedByteArray, textures, report, plan:Dictionary) -> bool:
+func plan_images(j:Dictionary, spans:Array, data, textures, report, plan:Dictionary) -> bool:
 	var sizes:Array[Vector2i]=[]
 	var targets:Array[Vector2i]=[]
 	var total:=0
@@ -122,7 +122,7 @@ func plan_images(j:Dictionary, spans:Array, data:PackedByteArray, textures, repo
 		sizes.append(dims)
 		var area:=dims.x*dims.y
 		var target:=Vector2i.ZERO
-		if textures.can_decode(dims) and work+area<=textures.job.budget*2:
+		if span.y-span.x<=textures.job.budget and textures.can_decode(dims) and work+area<=textures.job.budget*2:
 			work+=area
 			target=dims
 		total+=maxi(1,target.x*target.y)
@@ -147,22 +147,28 @@ func plan_images(j:Dictionary, spans:Array, data:PackedByteArray, textures, repo
 	var skipped:=0
 	for i in targets.size():
 		if textures.job.cancelled(): return report.fail("Импорт отменён.")
-		if targets[i]==sizes[i]: continue
 		var img:Dictionary=j.images[i]
 		var span:Vector2i=spans[int(img.bufferView)]
+		var reencode:bool=data is RefCounted and img.mimeType=="image/png" and span.y-span.x>8*1048576 and span.y-span.x>=sizes[i].x*sizes[i].y*3
+		if targets[i]==sizes[i] and not reencode: continue
 		var target:=targets[i]
 		var pic:Image
 		if target!=Vector2i.ZERO:
-			pic=textures.decode(data.slice(span.x,span.y),sizes[i])
+			var bytes:PackedByteArray=data.slice(span.x,span.y)
+			if not bytes: return report.fail("Не удалось прочитать байты изображения GLB.")
+			pic=textures.decode(bytes,sizes[i])
+			bytes=PackedByteArray()
 			if not pic: return report.fail("Не удалось прочитать изображение GLB · "+str(i+1))
-			pic.resize(target.x,target.y,Image.INTERPOLATE_BILINEAR)
-			resized+=1
+			if target!=sizes[i]:
+				pic.resize(target.x,target.y,Image.INTERPOLATE_BILINEAR)
+				resized+=1
 		else:
 			# Never pass an unsafe declared size to the native image decoder.
 			pic=Image.create_empty(1,1,false,Image.FORMAT_RGBA8)
 			pic.fill(Color.WHITE)
 			skipped+=1
 		var png:=pic.save_png_to_buffer()
+		if target==sizes[i] and (png.size()>=span.y-span.x or extra.size()+png.size()>textures.job.budget/2): continue
 		if png.is_empty() or extra.size()+png.size()>textures.job.budget/2:
 			return report.fail("Недостаточно памяти для адаптированных текстур GLB.")
 		img["mimeType"]="image/png"
@@ -191,10 +197,10 @@ func rebuild(data:PackedByteArray,plan:Dictionary) -> PackedByteArray:
 	out.append_array(extra)
 	return out
 
-func preflight(data: PackedByteArray, report, textures, plan:Dictionary) -> bool:
+func preflight(data, report, textures, plan:Dictionary) -> bool:
 	if data.size()<32 or data.decode_u32(0)!=0x46546c67 or data.decode_u32(4)!=2 or data.decode_u32(8)!=data.size() or data.decode_u32(16)!=0x4e4f534a:
 		return report.fail("Ожидается бинарный glTF 2.0 (.glb).")
-	var end := data.decode_u32(12)+20
+	var end:int=data.decode_u32(12)+20
 	if end>4194324 or end+8>data.size() or data.decode_u32(end+4)!=0x004e4942 or end+8+data.decode_u32(end)!=data.size():
 		return report.fail("В GLB нужен один встроенный блок BIN.")
 	var j = JSON.parse_string(data.slice(20,end).get_string_from_utf8())
@@ -268,3 +274,74 @@ func preflight(data: PackedByteArray, report, textures, plan:Dictionary) -> bool
 	plan.extra=triangles.extra
 	plan["rewrite"]=static_geometry(j,report) or not plan.extra.is_empty()
 	return true
+
+# Read the validated model from disk and retain just the active byte ranges.
+# Overlapping views share storage. Images replaced during preflight leave no
+# original full-sized copy in the buffer sent to Godot.
+func prepare_file(pack) -> PackedByteArray:
+	var input:=preload("res://mods/model_file.gd").new()
+	var result:=PackedByteArray()
+	if input.open(pack,pack.manifest.model):
+		var plan:={}
+		var limits:=preload("res://mods/texture_converter.gd").new(pack.job)
+		if preflight(input,pack.report,limits,plan) and not pack.report.error and not pack.job.cancelled():
+			result=compact(input,plan,pack)
+	input.close()
+	return result
+
+func compact(input,plan:Dictionary,pack) -> PackedByteArray:
+	var empty:=PackedByteArray()
+	var doc:Dictionary=plan.doc
+	var used:={}
+	for records in [doc.get("images",[]),doc.get("accessors",[])]:
+		for row in records: used[int(row.bufferView)]=true
+	var spans:=[]
+	var views:=[]
+	var remap:={}
+	for key in used:
+		var v:Dictionary=doc.bufferViews[key]
+		var pos:=int(v.get("byteOffset",0))
+		var end:=pos+int(v.byteLength)
+		remap[key]=views.size()
+		views.append(v)
+		if pos<plan.bin_size: spans.append([pos&~3,(end+3)&~3,v])
+	spans.sort_custom(func(a,b):return a[0]<b[0])
+	var regions:=[]
+	var kept:=0
+	for span in spans:
+		if regions.is_empty() or regions[-1][1]<span[0]:
+			regions.append([span[0],span[1],kept])
+			kept+=span[1]-span[0]
+		elif regions[-1][1]<span[1]:
+			kept+=span[1]-regions[-1][1]
+			regions[-1][1]=span[1]
+		span[2].byteOffset=regions[-1][2]+int(span[2].get("byteOffset",0))-regions[-1][0]
+	for key in used:
+		var view:Dictionary=doc.bufferViews[key]
+		if int(view.get("byteOffset",0))>=plan.bin_size:
+			view.byteOffset=int(view.byteOffset)-plan.bin_size+kept
+	for records in [doc.get("images",[]),doc.get("accessors",[])]:
+		for row in records: row.bufferView=remap[int(row.bufferView)]
+	doc.bufferViews=views
+	var size:int=kept+plan.extra.size()
+	doc.buffers[0].byteLength=size
+	var json:=JSON.stringify(doc,"",false,true).to_utf8_buffer()
+	while json.size()%4: json.append(32)
+	var total:=28+json.size()+size
+	if total>pack.job.budget or json.size()>4194304 or not pack.job.headroom(total*2):
+		pack.report.fail("Для обработанной модели нужно "+String.humanize_size(total)+". Проверьте доступную память.")
+		return empty
+	var out:=PackedInt32Array([0x46546c67,2,total,json.size(),0x4e4f534a]).to_byte_array()
+	out.append_array(json)
+	out.append_array(PackedInt32Array([size,0x004e4942]).to_byte_array())
+	var base:int=input.size()-plan.bin_size
+	for region in regions:
+		for p in range(region[0],region[1],1048576):
+			if pack.job.cancelled(): return empty
+			out.append_array(input.slice(base+p,base+mini(p+1048576,region[1])))
+			if pack.report.error: return empty
+	out.append_array(plan.extra)
+	if out.size()!=total:
+		pack.report.fail("Не удалось собрать рабочую копию GLB.")
+		return empty
+	return out

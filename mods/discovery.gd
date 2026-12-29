@@ -186,12 +186,23 @@ func index_archive() -> void:
 		var car:=text(info.get("Name",info.get("name")),folder.trim_suffix("/").get_file() if folder else title)
 		var configs:Array=beam[folder].pcs
 		if configs.is_empty(): configs.append("")
+		# Preserve archive order except for readily recognisable stock variants.
+		var first:=[]
+		for pc in configs:
+			var code:String=pc.get_file().get_basename().to_lower()
+			if code in ["stock","standard","base"]: first.push_front(pc)
+			elif code.begins_with("stock "): first.append(pc)
+		for pc in first: configs.erase(pc)
+		configs=first+configs
 		for pc in configs:
 			if report.error or task.cancelled(): return
 			var stem:String=pc.get_file().get_basename()
 			var spec:=metadata(folder+"info_"+stem+".json") if stem else {}
 			var name:=car
-			if configs.size()>1: name+=" · "+text(spec.get("Configuration"),stem)
+			if configs.size()>1:
+				var desc:=text(spec.get("Configuration"),stem)
+				if pc in first and not desc.to_lower().contains(stem.to_lower()): desc=stem+" · "+desc
+				name+=" · "+desc
 			add(name,"car" if folder else guess(name),"dae",{"folder":folder,"pc":pc},cover(folder,stem))
 	for folder in ac:
 		if report.error or task.cancelled(): return
