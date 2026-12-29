@@ -267,18 +267,24 @@ func mesh_copy(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary)
 					raw=candidate
 					break
 		if not raw: continue
-		var step:=attr(acc,"stride",str(maxi(1,each(acc,"param").size())) if each(acc,"param") else "3").to_int()
+		var params:=PackedStringArray()
+		for param in each(acc,"param"):
+			params.append(attr(param,"name").to_upper())
+		var step:=attr(acc,"stride",str(params.size()) if params else "3").to_int()
 		var offset:=attr(acc,"offset","0").to_int()
 		if attr(raw,"count")=="0": continue
 		var values:=numbers(raw)
 		if step<1 or step>32 or offset<0 or values.is_empty() or offset>=values.size():
 			return report.fail("Повреждён массив DAE · "+label)
+		# The last tuple need not include unused trailing padding. Validate
+		# the last component once its semantic is known in primitive().
+		var available:=1+(values.size()-1-offset)/step
 		var limit:=attr(acc,"count",str((values.size()-offset)/step)).to_int()
 		var declared_count:=attr(raw,"count",str(values.size())).to_int()
-		if declared_count!=values.size() or limit<1 or limit>(values.size()-offset)/step:
+		if declared_count!=values.size() or limit<1 or limit>available or params.size()>step:
 			report.warn("Пропущен некорректный источник DAE · "+attr(src,"id").left(80))
 			continue
-		sources[attr(src,"id")]=[values,step,offset,limit]
+		sources[attr(src,"id")]=[values,step,offset,limit,params,attr(src,"id").left(80)]
 	for verts in each(data,"vertices"):
 		var channels:={}
 		for input in each(verts,"input"):
@@ -300,6 +306,26 @@ func mesh_copy(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary)
 			return report.fail("Повреждены индексы DAE · "+label+" · "+file)
 	return true
 
+# Named COLLADA params can be reordered, with unnamed slots for padding.
+# Preserve positional layouts for exporters using custom component names.
+static func components(params:PackedStringArray,uv:bool) -> PackedInt32Array:
+	var names:=["X","Y","Z"]
+	if uv:
+		names=["X","Y"]
+		if params.has("S") and params.has("T"): names=["S","T"]
+		elif params.has("U") and params.has("V"): names=["U","V"]
+	var slots:=PackedInt32Array()
+	for name in names:
+		var index:=params.find(name)
+		if index<0:
+			slots.clear()
+			for i in params.size():
+				if params[i]: slots.append(i)
+				if slots.size()==names.size(): return slots
+			return PackedInt32Array([0,1] if uv else [0,1,2])
+		slots.append(index)
+	return slots
+
 func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary,vertices:Dictionary,mat:Dictionary) -> bool:
 	var size:=0
 	var inputs:={}
@@ -315,7 +341,7 @@ func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary
 		if not vertices.has(ref): return false
 		for sem in vertices[ref]:
 			var src:Array=vertices[ref][sem]
-			inputs[sem]=[offset,src[0],src[1],src[2],src[3]]
+			inputs[sem]=[offset,src[0],src[1],src[2],src[3],src[4],src[5]]
 	var uv_set:=0x7fffffff
 	for inp in each(block,"input"):
 		var sem:=attr(inp,"semantic")
@@ -327,10 +353,16 @@ func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary
 		if not sources.has(ref): return false
 		var src:Array=sources[ref]
 		if sem=="TEXCOORD": uv_set=set_id
-		inputs[sem]=[offset,src[0],src[1],src[2],src[3]]
+		inputs[sem]=[offset,src[0],src[1],src[2],src[3],src[4],src[5]]
 	if not inputs.has("POSITION") or size==0: return false
 	for sem in inputs:
-		if inputs[sem][2]<(2 if sem=="TEXCOORD" else 3): return false
+		var input:Array=inputs[sem]
+		var slots:=components(input[5],sem=="TEXCOORD")
+		var last:int=input[3]+(input[4]-1)*input[2]
+		for slot in slots:
+			if slot>=input[2] or last+slot>=input[1].size():
+				return report.fail("Неполный источник DAE · %s · %s · %s" % [input[6],sem,file])
+		input[5]=slots
 	var refs:=PackedFloat32Array()
 	var faces:=PackedInt32Array()
 	var count:=attr(block,"count").to_int()
@@ -367,6 +399,9 @@ func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary
 	var a:Array=inputs.POSITION
 	var b:Array=inputs.get("NORMAL",[])
 	var c:Array=inputs.get("TEXCOORD",[])
+	var xyz:PackedInt32Array=a[5]
+	var normal_slots:PackedInt32Array=b[5] if b else PackedInt32Array()
+	var st:PackedInt32Array=c[5] if c else PackedInt32Array()
 	var normal_matrix:=pose.basis.inverse().transposed()
 	var flip:=pose.basis.determinant()<0
 	for face in count:
@@ -382,16 +417,16 @@ func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary
 				if pos.size()>mini(1500000,pack.job.budget/160): return false
 				lookup[key]=pos.size()
 				var p:int=key.x*a[2]+a[3]
-				if key.x<0 or key.x>=a[4] or p+2>=a[1].size(): return false
-				pos.append(pose*Vector3(a[1][p],a[1][p+1],a[1][p+2]))
+				if key.x<0 or key.x>=a[4]: return false
+				pos.append(pose*Vector3(a[1][p+xyz[0]],a[1][p+xyz[1]],a[1][p+xyz[2]]))
 				if b:
 					p=key.y*b[2]+b[3]
-					if key.y<0 or key.y>=b[4] or p+2>=b[1].size(): return false
-					norm.append((normal_matrix*Vector3(b[1][p],b[1][p+1],b[1][p+2])).normalized())
+					if key.y<0 or key.y>=b[4]: return false
+					norm.append((normal_matrix*Vector3(b[1][p+normal_slots[0]],b[1][p+normal_slots[1]],b[1][p+normal_slots[2]])).normalized())
 				if c:
 					p=key.z*c[2]+c[3]
-					if key.z<0 or key.z>=c[4] or p+1>=c[1].size(): return false
-					uv.append(Vector2(c[1][p],1-c[1][p+1]))
+					if key.z<0 or key.z>=c[4]: return false
+					uv.append(Vector2(c[1][p+st[0]],1-c[1][p+st[1]]))
 			corners.append(lookup[key])
 		if block.tag=="tristrips":
 			for j in range(2,n):
