@@ -16,6 +16,7 @@ var height:=2048.0
 var offset:=Vector3.ZERO
 var layers:=[]
 var materials:={}
+var terrain_materials:={}
 var roads:=[]
 var props:=[]
 var spawns:=[]
@@ -350,9 +351,12 @@ func index_materials(file:String) -> void:
 		var rec=doc[k]
 		if not rec is Dictionary: continue
 		rec["_modrive_base"]=file.get_base_dir()
+		# Terrain layers refer to TerrainMaterial.internalName, while TSStatic
+		# and road materials can independently use the same name or mapTo.
+		var target:=terrain_materials if str(rec.get("class","")).to_lower()=="terrainmaterial" else materials
 		for field in ["internalName","name","mapTo"]:
-			if rec.get(field) is String: materials[rec[field].to_lower()]=rec
-		materials[k.to_lower()]=rec
+			if rec.get(field) is String and rec[field]: target[rec[field].to_lower()]=rec
+		target[k.to_lower()]=rec
 
 # Literal-only legacy parser. Never evaluate .cs.
 func legacy_roads(file:String) -> void:

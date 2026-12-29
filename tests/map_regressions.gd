@@ -5,6 +5,7 @@ const Level=preload("res://mods/beam_level.gd")
 const Pages=preload("res://mods/terrain_pages.gd")
 const Roads=preload("res://mods/level_roads.gd")
 const Report=preload("res://mods/mod_diagnostics.gd")
+const Materials=preload("res://mods/level_materials.gd")
 var checks:=0
 var failures:=0
 
@@ -62,7 +63,51 @@ func test_index() -> void:
 	roads=Roads.new()
 	expect(roads.index(pages) and roads.samples==3 and roads.lengths[1]==9.0,"terrain-projected road uses horizontal distance despite arbitrary Z")
 
+func test_terrain_material() -> void:
+	var level=make_level()
+	var pack=level.pack
+	var color:=Image.create_empty(4,4,false,Image.FORMAT_RGBA8)
+	color.fill(Color(.6,.4,.2))
+	for name in ["tint.png","layer.png","normal.png","classic.png"]:
+		pack.put(level.folder+"art/"+name,color.save_png_to_buffer())
+	pack.put("wrapper/assets/common/wall.png",color.save_png_to_buffer())
+	pack.put(level.folder+"art/wall.png",color.save_png_to_buffer())
+	var spec:={"terrain_key":{"internalName":"surface","class":"TerrainMaterial",
+		"baseColorBaseTex":"/levels/demo/art/tint.png","baseColorBaseTexSize":64,
+		"normalBaseTex":"normal.png","baseColorDetailTex":"layer.png","baseColorDetailStrength":[0,.4],
+		"baseColorDetailTexSize":2,"diffuseMap":"classic.png","diffuseSize":8},
+		"distinct":{"class":"Material","mapTo":"surface","Stages":[{"baseColorMap":"/assets/common/wall.png"}]}}
+	var file:String=level.folder+"art/main.materials.json"
+	pack.put(file,JSON.stringify(spec).to_utf8_buffer())
+	level.index_materials(file)
+	level.terrain.materialTextureSet="set"
+	level.layers=["surface"]
+	var paint:=Materials.new(level)
+	var pages:=Pages.new()
+	pages.level=level
+	var parent:=Node3D.new()
+	var d:={"w":2,"h":2,"points":PackedVector3Array([Vector3.ZERO,Vector3.LEFT,Vector3.BACK,Vector3.LEFT+Vector3.BACK]),
+		"paint":PackedByteArray([0,0,0,0]),"uv":PackedVector2Array([Vector2.ZERO,Vector2.RIGHT,Vector2.DOWN,Vector2.ONE]),
+		"normals":PackedVector3Array([Vector3.UP,Vector3.UP,Vector3.UP,Vector3.UP])}
+	expect(pages.emit_page(parent,d,paint,0),"build terrain with imported material")
+	var mesh:ArrayMesh=parent.get_child(0).mesh
+	var surface:StandardMaterial3D=mesh.surface_get_material(0)
+	expect(surface.albedo_texture!=null and surface.albedo_texture==paint.images.get(level.folder+"art/tint.png") and surface.uv1_scale.x==1.0/64,"TerrainBlock with texture set uses base colour and authored metres")
+	expect(surface.normal_enabled and surface.detail_enabled and surface.uv2_scale.y==.5 and mesh.surface_get_arrays(0)[Mesh.ARRAY_TEX_UV2]!=null,"detail strength vector and material UV2 survive terrain build")
+	var wall:=paint.material("surface",false,false)
+	expect(wall.albedo_texture!=null and wall.albedo_texture==paint.images.get("wrapper/assets/common/wall.png"),"shared assets by exact path, distinct terrain and static materials")
+	level.terrain.clear()
+	paint=Materials.new(level)
+	surface=paint.material("surface")
+	expect(surface.albedo_texture!=null and surface.albedo_texture==paint.images.get(level.folder+"art/classic.png") and surface.uv1_scale.x==.125,"classic TerrainBlock prefers original diffuse map and scale")
+	pack.job.limits.texture_pixels=16
+	paint=Materials.new(level)
+	paint.image_file(level.folder+"art/tint.png")
+	expect(paint.image_file(level.folder+"art/layer.png")==null and paint.pixels==16 and "текстур" in pack.report.describe(),"exhausted diagnostic texture budget is reported")
+	parent.free()
+
 func _init() -> void:
 	test_index()
+	test_terrain_material()
 	print("Map regressions ",checks," checks, ",failures," failures")
 	quit(0 if not failures else 1)

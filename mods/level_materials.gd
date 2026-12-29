@@ -14,6 +14,8 @@ var pixels:=0
 func _init(data):
 	level=data
 	decoder=Builder.new(data.pack)
+	var requested:=int(level.pack.job.limits.get("texture_pixels",0))
+	if requested>0: decoder.image_limits.limit_pixels=mini(decoder.image_limits.limit_pixels,requested)
 	for name in level.pack.names:
 		var basename:String=name.get_file().to_lower()
 		if basename.get_extension() in ["dds","png","jpg","jpeg"]:
@@ -21,6 +23,14 @@ func _init(data):
 
 func resolve(path,base:="") -> String:
 	if not path is String or not path: return ""
+	# Resolve declared virtual paths within the selected level and the
+	# archive wrapper's shared roots before any basename fallback.
+	var rel:String=path.strip_edges().uri_decode().replace("\\","/").to_lower()
+	if rel.begins_with("/") or rel.begins_with("assets/") or rel.begins_with("levels/") or rel.begins_with("art/"):
+		for variant in Fields.variants(rel):
+			var file:String=level.resolve(variant,base)
+			if file: return file
+		if rel.trim_prefix("/").begins_with("levels/"): return ""
 	return Fields.resolve_local(level.pack,path,base,level.folder,by_file)
 
 func file_for(desc:Dictionary,keys:Array,base:String) -> String:
@@ -74,7 +84,9 @@ func image_file(file:String) -> Texture2D:
 	if not file: return null
 	if images.has(file): return images[file]
 	images[file]=null
-	if pixels>=decoder.image_limits.limit_pixels: return null
+	if pixels>=decoder.image_limits.limit_pixels:
+		level.pack.report.warn("Достигнут бюджет текстур уровня · "+file.get_file())
+		return null
 	return upload(file,read_image(file))
 
 func image(path,base:="") -> Texture2D:
@@ -144,7 +156,10 @@ func detail_mask(amount:float) -> Texture2D:
 		masks[key]=ImageTexture.create_from_image(pic)
 	return masks[key]
 
-func material(name:String,road:=false,terrain:=false,source:Dictionary={},base:="",decal:=true) -> StandardMaterial3D:
+# TerrainPages calls this with just the layer name. Explicit road and
+# object requests must not pick up a terrain material or terrain UV scale.
+func material(name:String,road:=false,terrain:=true,source:Dictionary={},base:="",decal:=true) -> StandardMaterial3D:
+	terrain=terrain and not road
 	var key:=name.to_lower()
 	var id:=JSON.stringify([key,road,terrain,source,base,decal])
 	if loaded.has(id): return loaded[id]
@@ -154,11 +169,18 @@ func material(name:String,road:=false,terrain:=false,source:Dictionary={},base:=
 	m.roughness=.91
 	m.texture_filter=BaseMaterial3D.TEXTURE_FILTER_LINEAR_WITH_MIPMAPS_ANISOTROPIC
 	var spec:Dictionary=level.materials.get(key,{})
+	if terrain: spec=level.terrain_materials.get(key,spec)
 	var desc:=Fields.descriptor(spec,level.pack.report,name) if spec else source
 	var origin:String=spec.get("_modrive_base",base)
 	# Terrain base colour/satellite is the actual map. Detail and macro maps
 	# often contain grayscale data; they are not substitutes for base colour.
-	var color_keys:=["baseColorBaseTex","baseColorMap","colorMap","diffuseMap"] if terrain else ["baseColorMap","colorMap","diffuseMap"]
+	var color_keys:=["baseColorMap","colorMap","diffuseMap"]
+	var modern:bool=terrain and level.terrain.get("materialTextureSet") is String and not level.terrain.materialTextureSet.is_empty()
+	if terrain:
+		# Legacy and v1.5 declarations may coexist in one file. Classic
+		# terrain can have a unique full-map diffuse, not the tiled PBR base.
+		if modern: color_keys.push_front("baseColorBaseTex")
+		else: color_keys.append("baseColorBaseTex")
 	var color_file:=file_for(desc,color_keys,origin)
 	var mask_file:=file_for(desc,["opacityMap"],origin) if not terrain else ""
 	var alpha_key:="opacity:"+JSON.stringify([color_file,mask_file])
@@ -224,11 +246,12 @@ func material(name:String,road:=false,terrain:=false,source:Dictionary={},base:=
 		m.emission=Color(glow.x/power,glow.y/power,glow.z/power).linear_to_srgb()
 		m.emission_energy_multiplier=power
 	if terrain:
-		var size_field="baseColorBaseTexSize" if desc.get("baseColorBaseTex") else "diffuseSize"
+		var uses_base:bool=color_file!="" and color_file==resolve(desc.get("baseColorBaseTex"),origin)
+		var size_field="baseColorBaseTexSize" if uses_base else "diffuseSize"
 		var repeat_size:float=level.positive(desc.get(size_field,desc.get("diffuseSize")),8,200000)
 		m.uv1_scale=Vector3(1/repeat_size,1/repeat_size,1)
-		var color_strength:=strength(desc.get("baseColorDetailStrength"),.25 if desc.get("detailMap") else 0.0)
-		var normal_strength:=strength(desc.get("normalDetailStrength"),0.0)
+		var color_strength:=strength(spec.get("baseColorDetailStrength",desc.get("baseColorDetailStrength")),.25 if desc.get("detailMap") else 0.0)
+		var normal_strength:=strength(spec.get("normalDetailStrength",desc.get("normalDetailStrength")),0.0)
 		if color_strength>0: m.detail_albedo=texture(desc,["baseColorDetailTex","detailMap"],origin)
 		if normal_strength>0: m.detail_normal=texture(desc,["normalDetailTex"],origin)
 		if m.detail_albedo or m.detail_normal:
