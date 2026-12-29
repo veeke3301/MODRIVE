@@ -252,7 +252,8 @@ func test_prop_reports() -> void:
 	var node:=Node3D.new()
 	props.models[path]={"meshes":[],"dedicated":null,"visible_shapes":[],"has_bounds":false}
 	var obj:={"collisionType":"None"}
-	props.groups[Vector2i.ZERO]=[[path,obj]]
+	level.props=[[path,obj]]
+	props.groups[Vector2i.ZERO]=PackedInt32Array([0])
 	props.build(node,Vector2i.ZERO)
 	expect(not original.describe().contains("Нет геометрии"),"disabled collision is intentional")
 	obj.collisionType="Visible Mesh"

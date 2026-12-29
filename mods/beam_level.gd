@@ -152,9 +152,12 @@ func index_object(record:Dictionary,source:="",pose:=Transform3D.IDENTITY) -> vo
 				spawns.append(record)
 		"tsstatic":
 			var file:=resolve(record.get("shapeName"),source.get_base_dir())
-			if file.get_extension().to_lower()=="cdae" or (not file and str(record.get("shapeName","")).get_extension().to_lower()=="cdae"):
-				file=resolve(str(record.get("shapeName","")).get_basename()+".dae",source.get_base_dir())
-			if file.get_extension().to_lower()=="dae":
+			var ref:=str(record.get("shapeName",""))
+			# A level can name a DAE when only its cached version ships.
+			if not file and ref.get_extension().to_lower() in ["dae","cdae"]:
+				var other:=".dae" if ref.get_extension().to_lower()=="cdae" else ".cdae"
+				file=resolve(ref.get_basename()+other,source.get_base_dir())
+			if file.get_extension().to_lower() in ["dae","cdae"]:
 				var scale=record.get("scale",[1,1,1])
 				if not Pack.vector_ok(scale):
 					skipped_object("Некорректный масштаб TSStatic")

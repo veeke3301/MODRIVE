@@ -1,5 +1,6 @@
 extends RefCounted
 ## One shared model and collision data per local DAE. Only nearby placements enter the tree.
+const Cdae=preload("res://mods/cdae_reader.gd")
 const Dae=preload("res://mods/dae_reader.gd")
 const Report=preload("res://mods/mod_diagnostics.gd")
 var declared:={}
@@ -13,17 +14,85 @@ var current:ArrayMesh
 var collision_faces:=PackedVector3Array()
 var remaining:=0
 var placements:=0
+var triangles:=0
+var active:={}
+var owners:={}
+var residents:={}
+var forest_owners:={}
+var charges:={}
+var world_id:=0
+
+# Use shape bounds, not only the pivot. A single road/bridge can cross many
+# terrain cells. The prefix only influences scheduling; all models are checked
+# again by the normal archive reader before rendering or building collisions.
+static func schedule(data) -> void:
+	var hints:={}
+	for entry in data.props:
+		var file:String=entry[0]
+		if file.get_extension().to_lower()!="cdae": continue
+		if data.pack.job.cancelled(): return
+		if not hints.has(file):
+			hints[file]=Cdae.hint(data.pack.zip.cdae_hint(file))
+		var box:AABB=hints[file]
+		if box.size!=Vector3.ZERO: entry[1]["_shape_box"]=entry[1]._modrive_pose*box
+
+func retain_forest(file:String,key:Vector2i) -> void:
+	residents[file]=int(residents.get(file,0))+1
+	if not forest_owners.has(key): forest_owners[key]=[]
+	forest_owners[key].append(file)
+
+func release_model(file:String) -> void:
+	residents[file]-=1
+	if residents[file]>0: return
+	residents.erase(file)
+	if charges.has(file):
+		remaining+=charges[file][0]
+		triangles-=charges[file][1]
+		charges.erase(file)
+		models.erase(file)
+
+func release(key:Vector2i) -> void:
+	for file in forest_owners.get(key,[]): release_model(file)
+	forest_owners.erase(key)
+	for id in owners.get(key,[]):
+		var item:Dictionary=active[id]
+		item.count-=1
+		if item.count: continue
+		item.node.free()
+		active.erase(id)
+		release_model(item.file)
+	owners.erase(key)
 
 func index(pages,paint) -> void:
 	level=pages.level
 	materials=paint
 	remaining=mini(level.pack.job.budget/2,134217728)
-	for prop in level.props:
+	var refs:=0
+	for id in level.props.size():
+		var prop:Array=level.props[id]
 		var obj:Dictionary=prop[1]
 		var at:Transform3D=obj.get("_modrive_pose",Transform3D(Basis.IDENTITY,level.xyz(obj.position)))
 		var key:Vector2i=pages.cell_key(at.origin)
-		if not groups.has(key): groups[key]=[]
-		groups[key].append(prop)
+		var low:=key
+		var high:=key
+		if obj.has("_shape_box") and world_id!=0:
+			var box:AABB=obj._shape_box
+			var a:Vector2i=pages.cell_key(box.position)
+			var b:Vector2i=pages.cell_key(box.end)
+			low=a.min(b).max(Vector2i.ZERO)
+			high=a.max(b).min(Vector2i.ONE*((pages.size-2)/pages.CELLS))
+			var span:=high-low+Vector2i.ONE
+			if span.x<=0 or span.y<=0: continue
+			if span.x*span.y>4096 or refs+span.x*span.y>level.pack.job.budget/256:
+				level.pack.report.warn("Слишком большой охват объекта · загрузка по точке привязки.")
+				low=key
+				high=key
+		for x in range(low.x,high.x+1):
+			for y in range(low.y,high.y+1):
+				var cell:=Vector2i(x,y)
+				if not groups.has(cell): groups[cell]=PackedInt32Array()
+				groups[cell].append(id)
+				refs+=1
 
 static func collision_label(label:String) -> bool:
 	var name:=label.to_lower()
@@ -65,7 +134,10 @@ static func make_tangents(pos:PackedVector3Array,normals:PackedVector3Array,uv:P
 	return result
 
 func surface(label:String,pos:PackedVector3Array,normals:PackedVector3Array,uv:PackedVector2Array,indices:PackedInt32Array,mat:Dictionary) -> bool:
-	var charge:=pos.size()*32+indices.size()*20
+	var charge:=pos.size()*36+indices.size()*20
+	var cap:=int(level.pack.job.limits.get("polygons",0))
+	if cap>0 and triangles+indices.size()/3>cap:
+		return level.pack.report.fail("Превышен предел треугольников окружения · %d."%cap)
 	if charge>remaining or not indices or not pos or pieces.size()>=16: return false
 	for p in pos:
 		if not p.is_finite() or p.length()>50000: return false
@@ -76,6 +148,7 @@ func surface(label:String,pos:PackedVector3Array,normals:PackedVector3Array,uv:P
 	for i in indices:
 		if i<0 or i>=pos.size(): return false
 	remaining-=charge
+	triangles+=indices.size()/3
 	if collision_label(label):
 		for i in indices: collision_faces.append(pos[i])
 		return true
@@ -93,6 +166,14 @@ func surface(label:String,pos:PackedVector3Array,normals:PackedVector3Array,uv:P
 		if pos.size()*40>remaining: return false
 		remaining-=pos.size()*16
 		arrays[Mesh.ARRAY_TANGENT]=make_tangents(pos,normals,uv,indices)
+	if mat.has("colors") and mat.colors.size()==pos.size()*4:
+		var colors:=PackedColorArray()
+		var tint:PackedByteArray=mat.colors
+		colors.resize(pos.size())
+		for i in pos.size():
+			colors[i]=Color8(tint[4*i],tint[4*i+1],tint[4*i+2],tint[4*i+3])
+		arrays[Mesh.ARRAY_COLOR]=colors
+		paint.vertex_color_use_as_albedo=true
 	current.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
 	current.surface_set_material(current.get_surface_count()-1,paint)
 	return true
@@ -108,14 +189,17 @@ func model(path:String) -> Dictionary:
 	collision_faces=PackedVector3Array()
 	current=ArrayMesh.new()
 	var before:=remaining
+	var old_count:=triangles
 	var original=pack.report
 	pack.report=Report.new()
-	var ok:=Dae.new().read(pack,self,self,path)
+	var reader=Cdae.new() if path.get_extension().to_lower()=="cdae" else Dae.new()
+	var ok:bool=reader.read(pack,self,self,path)
 	var local=pack.report
 	var error:String=local.error
 	pack.report=original
 	if not ok or error or (not current.get_surface_count() and pieces.is_empty() and collision_faces.is_empty()):
 		remaining=before
+		triangles=old_count
 		original.warn("Пропущен объект окружения · "+path.get_file()+(" · "+error.left(100) if error else ""))
 	else:
 		if current.get_surface_count(): pieces.append(current)
@@ -129,6 +213,7 @@ func model(path:String) -> Dictionary:
 			data.bounds=mesh.get_aabb() if not data.has_bounds else data.bounds.merge(mesh.get_aabb())
 			data.has_bounds=true
 		models[path]=data
+		charges[path]=[before-remaining,triangles-old_count]
 	for note in local.notes:
 		original.warn(path.get_file().left(96)+" · "+note.left(180))
 	pieces=[]
@@ -146,11 +231,24 @@ func add_collider(parent:Node3D,pose:Transform3D,shape:Shape3D,offset:=Vector3.Z
 	body.add_child(collider)
 	parent.add_child(body)
 
-func build(parent:Node3D,key:Vector2i,collision:=true) -> void:
-	for entry in groups.get(key,[]):
+func build(chunk:Node3D,key:Vector2i,collision:=true) -> void:
+	if world_id!=0: owners[key]=[]
+	for id in groups.get(key,[]):
+		var entry:Array=level.props[id]
+		if active.has(id):
+			active[id].count+=1
+			owners[key].append(id)
+			continue
 		var obj:Dictionary=entry[1]
 		var template:=model(entry[0])
 		if not template: continue
+		var parent:=chunk
+		if world_id!=0:
+			parent=Node3D.new()
+			instance_from_id(world_id).add_child(parent)
+			active[id]={"file":entry[0],"node":parent,"count":1}
+			owners[key].append(id)
+			residents[entry[0]]=int(residents.get(entry[0],0))+1
 		var pose:Transform3D=obj.get("_modrive_pose",Transform3D.IDENTITY)
 		if level.enabled(obj.get("isRenderEnabled",true)):
 			for mesh in template.meshes:
@@ -179,3 +277,4 @@ func build(parent:Node3D,key:Vector2i,collision:=true) -> void:
 					level.pack.report.warn("Нет геометрии для коллизии · "+str(entry[0]).get_file().left(96))
 				for shape in template.visible_shapes: add_collider(parent,pose,shape)
 		placements+=1
+	if level is Object and level.get("forest"): level.forest.build(self,chunk,key,collision)

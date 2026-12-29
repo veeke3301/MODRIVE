@@ -24,6 +24,9 @@ static func prepare_roads(data):
 	if not data.side or not pages.open(data):
 		data.pack.report.fail("Карта BeamNG.drive · недоступен кэш TER.")
 		return null
+	data.pack.job.step("Границы объектов карты",84)
+	preload("res://mods/level_props.gd").schedule(data)
+	if data.pack.job.cancelled(): return null
 	data.pack.job.step("Индекс дорог",86)
 	var index:=preload("res://mods/level_roads.gd").new()
 	if not index.index(pages) or data.pack.job.cancelled(): return null
@@ -36,6 +39,7 @@ func setup(data,adjust:Array,prepared=null) -> bool:
 	roads=index
 	terrain=index.terrain
 	materials=Materials.new(data)
+	props.world_id=get_instance_id()
 	props.index(terrain,materials)
 	transform=Placement.transform(adjust)
 	metres_per_unit=float(adjust[0])
@@ -109,6 +113,7 @@ func reschedule(key:Vector2i) -> bool:
 	for old in chunks.keys():
 		var delta:Vector2i=(old-key).abs()
 		if maxi(delta.x,delta.y)>radius:
+			props.release(old)
 			chunks[old].free()
 			chunks.erase(old)
 	pending.clear()

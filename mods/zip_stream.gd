@@ -273,3 +273,26 @@ func read(name:String, cap:int, sink:FileAccess=null, digest:HashingContext=null
 			report.fail("Незавершённый поток ZIP · "+name)
 			return empty
 	return empty
+
+# Untrusted scheduling hint only. The mesh loader still uses read() with full
+# CRC, byte and work checks. Never expose a general partial extraction API.
+func cdae_hint(name:String) -> PackedByteArray:
+	var empty:=PackedByteArray()
+	if name.get_extension().to_lower()!="cdae" or not entries.has(name) or job.cancelled(): return empty
+	var entry:Dictionary=entries[name]
+	var size:=mini(4096,entry.size)
+	if size<16 or expanded_total+size>job.budget*4: return empty
+	expanded_total+=size
+	var file:=FileAccess.open(path,FileAccess.READ)
+	if not file: return empty
+	file.seek(entry.start)
+	var data:=file.get_buffer(mini(4096,entry.bytes))
+	if entry.method==0: return data
+	var decoder:=StreamPeerGZIP.new()
+	if decoder.start_decompression(false,8192)!=OK or decoder.put_data(PackedByteArray([31,139,8,0,0,0,0,0,0,255]))!=OK: return empty
+	var result:=decoder.put_partial_data(data)
+	if result[0]!=OK: return empty
+	var length:=mini(size,decoder.get_available_bytes())
+	if length<16: return empty
+	var out:=decoder.get_data(length)
+	return out[1] if out[0]==OK else empty
