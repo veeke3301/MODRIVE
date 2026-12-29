@@ -1,4 +1,6 @@
 extends RefCounted
+const Storage=preload("res://mods/storage.gd")
+const Discovery=preload("res://mods/discovery.gd")
 const Placement=preload("res://mods/placement.gd")
 const Job = preload("res://mods/import_job.gd")
 const Report = preload("res://mods/mod_diagnostics.gd")
@@ -23,9 +25,10 @@ var last_report := Report.new()
 var maximum:=false
 var job
 var worker:Thread
+var staging:=[]
 
 func cleanup() -> void:
-	for filename in [".installing",".converting",".dae-working"]:
+	for filename in [".installing",".converting",".dae-working","labels.cfg.tmp"]:
 		var temporary:=directory.path_join(filename)
 		if FileAccess.file_exists(temporary):
 			DirAccess.remove_absolute(temporary)
@@ -34,10 +37,12 @@ func shutdown() -> void:
 	if job: job.cancel()
 	if worker and worker.is_started(): worker.wait_to_finish()
 	cleanup()
+	discard()
 
 func _init(folder := "user://mods") -> void:
 	directory = ProjectSettings.globalize_path(folder)
 	DirAccess.make_dir_recursive_absolute(directory)
+	Storage.recover(directory)
 	cleanup()
 	scan()
 
@@ -50,7 +55,7 @@ func scan() -> void:
 		var report := Report.new()
 		var pack := Pack.new()
 		var tokens := filename.trim_suffix(".mod").split(".")
-		if tokens.size()!=2 or not Pack.valid_id(tokens[0]) or not pack.open(directory.path_join(filename),tokens[1],report,labels.get_value("names",tokens[0],tokens[0]),null,tokens[0]) or pack.manifest.id!=tokens[0] or pack.manifest.type!=tokens[1]:
+		if tokens.size()!=2 or not Pack.valid_id(tokens[0]) or not pack.open(directory.path_join(filename),tokens[1],report,labels.get_value("names",tokens[0],tokens[0]),null,tokens[0],labels.get_value("choice",tokens[0],{})) or pack.manifest.id!=tokens[0] or pack.manifest.type!=tokens[1]:
 			issues.append(filename+" · "+report.describe())
 			continue
 		catalog[pack.manifest.id] = pack.manifest
@@ -63,7 +68,7 @@ func path_of(m:Dictionary) -> String:
 
 func get_pack(m:Dictionary, report) -> RefCounted:
 	var pack := Pack.new()
-	if not pack.open(path_of(m),m.type,report,m.name,Job.new(maximum),m.id) or pack.manifest.id!=m.id or pack.manifest.type!=m.type: return null
+	if not pack.open(path_of(m),m.type,report,m.name,Job.new(maximum),m.id,labels.get_value("choice",m.id,{})) or pack.manifest.id!=m.id or pack.manifest.type!=m.type: return null
 	return pack
 
 func adjustment(id:String) -> Array:
@@ -146,11 +151,11 @@ func install(source:String, kind:String) -> String:
 	job=Job.new(maximum)
 	return finish(prepare(source,kind,job))
 
-func install_async(source:String, kind:String, tree:SceneTree) -> String:
+func install_async(source:String, kind:String, tree:SceneTree, choice:={}, replace:="") -> String:
 	if job: return ""
 	job=Job.new(maximum)
 	worker=Thread.new()
-	if worker.start(prepare.bind(source,kind,job))!=OK:
+	if worker.start(prepare.bind(source,kind,job,choice,replace))!=OK:
 		last_report=Report.new()
 		last_report.fail("Не удалось запустить фоновый импорт.")
 		job=null
@@ -160,22 +165,26 @@ func install_async(source:String, kind:String, tree:SceneTree) -> String:
 	return finish(worker.wait_to_finish())
 
 # No active nodes or shared catalog mutations on this worker.
-func prepare(source:String, kind:String, task) -> Dictionary:
+func prepare(source:String, kind:String, task, choice:={}, replace:="", preview:=false) -> Dictionary:
 	var report:=Report.new()
-	var result:={"report":report}
+	var result:={"report":report,"replace":replace}
 	var pending:=directory.path_join(".installing")
-	if not task.copy(source,pending,report): return result
+	if preview: pending=source
+	elif not task.copy(source,pending,report): return result
 	var pack:=Pack.new()
-	if not pack.open(pending,kind,report,source.uri_decode().get_file(),task): return result
+	if not pack.open(pending,kind,report,source.uri_decode().get_file(),task,replace,choice): return result
 	var m:=pack.manifest
-	if FileAccess.file_exists(path_of(m)):
+	if replace and (not catalog.has(replace) or replace!=m.id or catalog[replace].type!=m.type):
+		report.fail("Для обновления выберите ту же категорию и идентификатор пакета.")
+		return result
+	if not preview and not replace and FileAccess.file_exists(path_of(m)):
 		report.fail("Этот мод уже установлен · "+m.id)
 		return result
 	if task.cancelled(): return result
 	task.step("Распаковка и чтение модели",50)
 	if pack.native or (m.type!="library" and m.model.get_extension().to_lower()=="glb"):
 		var bytes:=vehicle.convert(pack) if pack.native else pack.bytes(m.model)
-		if pack.native and not bytes.is_empty() and not task.cancelled():
+		if pack.native and not preview and not bytes.is_empty() and not task.cancelled():
 			if not vehicle.stage(directory.path_join(".converting"),bytes,pack): return result
 		if bytes.is_empty() or report.error or task.cancelled(): return result
 		task.step("Геометрия и материалы",78)
@@ -204,24 +213,124 @@ func finish(plan:Dictionary) -> String:
 func commit_package(plan:Dictionary) -> String:
 	var pack=plan.pack
 	var m:Dictionary=pack.manifest
-	if catalog.has(m.id) or FileAccess.file_exists(path_of(m)):
+	if not plan.replace and (catalog.has(m.id) or FileAccess.file_exists(path_of(m))):
 		last_report.fail("Этот мод уже установлен · "+m.id)
 		return ""
 	var sample := instantiate(pack,last_report,plan)
 	if not sample: return ""
 	sample.free()
 	if last_report.error: return ""
-	if pack.native and DirAccess.rename_absolute(directory.path_join(".converting"),vehicle.cache_path(directory,pack))!=OK:
-		last_report.fail("Не удалось сохранить кэш автомобиля.")
+	var target:=path_of(m)
+	var backup:=target+".previous"
+	var cache:=vehicle.cache_path(directory,pack) if pack.native else ""
+	if plan.replace and DirAccess.rename_absolute(target,backup)!=OK:
+		last_report.fail("Нельзя сохранить предыдущую копию.")
 		return ""
-	if DirAccess.rename_absolute(pack.path,path_of(m)) != OK:
-		if pack.native: DirAccess.remove_absolute(vehicle.cache_path(directory,pack))
+	if DirAccess.rename_absolute(pack.path,target)!=OK:
+		if plan.replace: DirAccess.rename_absolute(backup,target)
 		last_report.fail("Не удалось сохранить мод.")
 		return ""
-	catalog[m.id] = m
+	var saved:=labels.encode_to_text()
 	labels.set_value("names",m.id,m.name)
-	if labels.save(directory.path_join("labels.cfg"))!=OK:
-		last_report.warn("Не удалось сохранить название файла.")
+	labels.set_value("choice",m.id,pack.choice)
+	labels.set_value("hash",m.id,pack.job.fingerprint)
+	labels.set_value("installed",m.id,int(Time.get_unix_time_from_system()))
+	var label_path:=directory.path_join("labels.cfg")
+	if labels.save(label_path+".tmp")!=OK or DirAccess.rename_absolute(label_path+".tmp",label_path)!=OK:
+		labels.clear()
+		labels.parse(saved)
+		DirAccess.remove_absolute(target)
+		if plan.replace: DirAccess.rename_absolute(backup,target)
+		last_report.fail("Не удалось сохранить настройки пакета.")
+		return ""
+	if plan.replace:
+		Storage.clear_cache(directory,m.id)
+		DirAccess.remove_absolute(backup)
+	if cache and DirAccess.rename_absolute(directory.path_join(".converting"),cache)!=OK:
+		last_report.warn("Модель будет заново сконвертирована при открытии.")
+	catalog[m.id]=m
 	var problem := status(m.id)
 	if problem: last_report.warn(problem)
 	return m.id
+
+func discard() -> void:
+	for path in staging:
+		if FileAccess.file_exists(path): DirAccess.remove_absolute(path)
+	staging.clear()
+
+func existing(item:Dictionary) -> String:
+	if catalog.has(item.id): return item.id
+	for id in catalog:
+		if labels.get_value("hash",id,"")==item.sha and catalog[id].type==item.kind and labels.get_value("choice",id,{}).get("token","")==item.choice.get("token",""):
+			return id
+	return ""
+
+func inspect_file(source:String,copy:String,task,report) -> Array:
+	if not task.copy(source,copy,report): return []
+	task.step("Ищем модели и комплектации",46)
+	var found:=Discovery.new().scan(copy,source.uri_decode().get_file(),task,report)
+	for item in found:
+		item.choice["format"]=item.ext
+		item.duplicate=existing(item)!=""
+		item.selected=not item.duplicate
+	task.step("Каталог готов",100)
+	return found
+
+func inspect(source:String,tree:SceneTree) -> Array:
+	if job: return []
+	var copy:=directory.path_join(".review-"+str(staging.size()))
+	staging.append(copy)
+	job=Job.new(maximum)
+	last_report=Report.new()
+	worker=Thread.new()
+	var result:=[]
+	if worker.start(inspect_file.bind(source,copy,job,last_report))==OK:
+		while worker.is_alive(): await tree.process_frame
+		result=worker.wait_to_finish()
+	else: last_report.fail("Не удалось запустить просмотр архива.")
+	if job.cancelled():
+		last_report.fail("Поиск отменён.")
+		result=[]
+	worker=null
+	job=null
+	return result
+
+func preview_plan(item:Dictionary,task) -> Dictionary:
+	task.fingerprint=item.sha
+	if item.cover:
+		var archive=Pack.Archive.new()
+		var diag:=Report.new()
+		var f:=FileAccess.open(item.source,FileAccess.READ)
+		if f and archive.open(item.source,f,task,diag) and archive.entries.has(item.cover) and archive.entries[item.cover].size<=8388608:
+			var data:PackedByteArray=archive.read(item.cover,8388608)
+			var dim:=Textures.dimensions(data)
+			if dim.x>0 and dim.y>0 and dim.x<=4096 and dim.y<=4096 and dim.x*dim.y<=mini(task.budget/8,8388608):
+				var image:=Textures.decode(data,dim)
+				if image:
+					var factor:=minf(1,448.0/maxi(dim.x,dim.y))
+					if factor<1: image.resize(maxi(1,int(dim.x*factor)),maxi(1,int(dim.y*factor)))
+					return {"image":image}
+	if item.kind=="library": return {}
+	return prepare(item.source,item.kind,task,item.choice,"",true)
+
+func preview(item:Dictionary,tree:SceneTree) -> Variant:
+	if job: return null
+	job=Job.new(maximum)
+	worker=Thread.new()
+	var result=null
+	if worker.start(preview_plan.bind(item,job))==OK:
+		while worker.is_alive(): await tree.process_frame
+		var plan:Dictionary=worker.wait_to_finish()
+		if not job.cancelled():
+			if plan.has("image"): result=plan.image
+			elif plan.has("state"): result=assets.decoders.glb.scene(plan.state,plan.report)
+	worker=null
+	job=null
+	return result
+
+func install_choice(item:Dictionary,tree:SceneTree,replace:="") -> String:
+	return await install_async(item.source,item.kind,tree,item.choice,replace)
+
+func reinstall(id:String,tree:SceneTree) -> String:
+	if not catalog.has(id): return ""
+	return await install_async(path_of(catalog[id]),catalog[id].type,tree,labels.get_value("choice",id,{}),id)

@@ -38,6 +38,8 @@ func parse(file:String) -> Dictionary:
 			var token:=hit.get_string()
 			offset=hit.get_end()
 			if token.unicode_at(0)<=32 or token.begins_with("//") or token.begins_with("/*"): continue
+			# Some exporters leave empty columns in JBeam arrays. Preserve column indices.
+			if previous=="," and token==",": tokens.append("null")
 			if previous and previous not in ["[","{",":",","] and token not in ["]","}",":",","]:
 				tokens.append(",")
 			tokens.append(token)

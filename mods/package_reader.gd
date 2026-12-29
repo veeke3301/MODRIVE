@@ -12,6 +12,25 @@ var report
 var native := false
 var models:Array[String] = []
 var origin := ""
+var choice:={}
+
+static func identity(ext:String,kind:String,sha:String,selection:Dictionary) -> String:
+	var suffix:String=selection.get("token","")
+	return ext+"_"+kind+"_"+sha.left(20)+("_"+suffix if suffix else "")
+
+func filter_selection() -> void:
+	var prefix:String=choice.get("folder","")
+	var pc:String=choice.get("pc","")
+	var filtered:Array[String]=[]
+	for name in names:
+		var low:=name.to_lower()
+		if low.ends_with(".pc") and pc and name!=pc: continue
+		if prefix and not low.begins_with(prefix):
+			if "/vehicles/common/" not in ("/"+low) and "/art/sound/" not in ("/"+low): continue
+		filtered.append(name)
+	names=filtered
+	lookup.clear()
+	for name in names: lookup[name.to_lower()]=name
 
 static func valid_id(id) -> bool:
 	if not id is String or id.length()<1 or id.length()>64 or id.begins_with("builtin"): return false
@@ -25,7 +44,8 @@ static func vector_ok(v) -> bool:
 		if not (n is float or n is int) or not is_finite(n) or absf(n)>50000: return false
 	return true
 
-func open(file:String, kind:String, diagnostics, label:="", task=null, known_id:="") -> bool:
+func open(file:String, kind:String, diagnostics, label:="", task=null, known_id:="",selection:={}) -> bool:
+	choice=selection
 	path=file
 	report=diagnostics
 	job=task if task else Job.new()
@@ -40,8 +60,14 @@ func open(file:String, kind:String, diagnostics, label:="", task=null, known_id:
 		for name in names:
 			lookup[name.to_lower()]=name
 			if name.get_file().to_lower()=="mod.json": manifests.append(name)
-		if lookup.has("mod.json") or manifests.size()==1:
-			var key:String=lookup.get("mod.json",manifests[0])
+		if choice.has("manifest"):
+			if choice.manifest not in manifests: return report.fail("Нет выбранного манифеста.")
+			manifests=[choice.manifest]
+		elif choice:
+			filter_selection()
+			manifests.clear()
+		if (not choice and lookup.has("mod.json")) or manifests.size()==1:
+			var key:String=manifests[0] if choice else lookup.get("mod.json",manifests[0])
 			var raw = JSON.parse_string(bytes(key,65536).get_string_from_utf8())
 			if not raw is Dictionary: return report.fail("Не удалось прочитать "+key)
 			manifest=raw
@@ -58,22 +84,27 @@ func open(file:String, kind:String, diagnostics, label:="", task=null, known_id:
 		if manifests.size()>1: return report.fail("Найдено несколько mod.json. Выберите один пакет.")
 	elif magic==0x46546c67:
 		names.append("model.glb")
-	elif magic==0x39366373 or magic&255==60 or magic==0x3cbfbbef or label.get_extension().to_lower()=="dae" or file.ends_with(".dae") or known_id.begins_with("dae_"):
+	elif magic==0x39366373 or magic&255==60 or magic==0x3cbfbbef or label.get_extension().to_lower()=="dae" or file.ends_with(".dae") or known_id.begins_with("dae_") or choice.get("format")=="dae":
 		names.append("model.kn5" if magic==0x39366373 else "model.dae")
 	else:
 		return report.foreign([label])
 	if kind not in ["car","interior","map"]: return report.fail("Неизвестный тип модели.")
-	if not select_models(kind): return false
+	if choice.has("model"):
+		if choice.model not in names: return report.fail("В архиве отсутствует выбранная модель.")
+		models.append(choice.model)
+	elif not select_models(kind): return false
+	if choice.get("skin"): corsa.skin=choice.skin
 	var source:=models[0].get_extension().to_lower()
 	native=source!="glb"
-	if native: kind="car"
+	if native and not choice: kind="car"
 	var id:=known_id
 	if not id:
 		if not job.fingerprint: job.fingerprint=FileAccess.get_sha256(file)
 		if not job.fingerprint: return report.fail("Не удалось прочитать файл.")
-		id=source+"_"+kind+"_"+job.fingerprint.left(20)
+		id=identity(source,kind,job.fingerprint,choice)
 	var title := corsa.title if corsa.title else label.left(56).strip_edges()
 	if not title or title.is_valid_int() or title.begins_with("msf:"): title=models[0].get_file().get_basename().left(56)
+	if choice.get("title",""): title=choice.title
 	manifest={"schema":1,"id":id,"version":"1.0","type":kind,"name":title,"model":models[0],"dependencies":[],"materials":{}}
 	return validate(report)
 
@@ -90,7 +121,7 @@ func select_models(kind:String) -> bool:
 		if low.ends_with("ui_car.json") or "/content/cars/" in ("/"+low) or low.get_file()=="lods.ini": ac=true
 		if ext not in groups: continue
 		if low.get_file() in ["collider.kn5","driver.kn5"]: continue
-		if ("/levels/" in ("/"+low) or "/content/tracks/" in ("/"+low)) and ext!="glb": continue
+		if ("/levels/" in ("/"+low) or "/content/tracks/" in ("/"+low)) and ext!="glb" and not (kind=="map" and choice): continue
 		groups[ext].append(name)
 	if groups.kn5 and (ac or not groups.dae):
 		if not corsa.choose(self,groups.kn5): return false
@@ -108,7 +139,7 @@ func select_models(kind:String) -> bool:
 		if groups.glb.size()>1: return report.fail("Несколько GLB. Для выбора основной модели нужен mod.json.")
 		models.append(groups.glb[0])
 	else: return report.foreign(names)
-	if kind!="car" and models[0].get_extension().to_lower()!="glb":
+	if not choice and kind!="car" and models[0].get_extension().to_lower()!="glb":
 		report.warn("По найденной модели выбран автомобиль.")
 	if beam and not groups.dae and groups.glb: report.warn("Использована вложенная GLB.")
 	return not report.error

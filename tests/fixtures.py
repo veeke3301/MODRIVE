@@ -329,3 +329,13 @@ cabin=composite([('Dashboard','Trim',[10,3.8,20],[1.75,.32,.38]),
                  ('Pillar_R','Seat',[10.82,3.92,20.1],[.08,.83,.08])],
                  {'Seat':[.04,.05,.06],'Trim':[.08,.15,.23]})
 mod('cockpit','interior',{'scene.glb':cabin})
+
+package('collection.zip',{
+    **layout, beam+'main.dae':dae(['chassis'],.9,1.25),beam+'info.json':'{"Name":"Sprint"}',
+    beam+'track.pc':'{}',beam+'rally.pc':'{}',beam+'rally.png':png(8),
+    beam+'info_rally.json':'{"Configuration":"Snow"}',
+    beam+'parts.jbeam':'{"support":{"group":["a",,"b"]}}',
+    'vehicles/second/body.dae':dae(['roadster'],.9,1.25),
+    'desert_highway.glb':desert, 'cabin.glb':cabin})
+package('bundle.zip', {a+'/'+b:c for a in ('seat','field') for b,c in
+        [(x.filename,zipfile.ZipFile(OUT/(a+'.zip')).read(x)) for x in zipfile.ZipFile(OUT/(a+'.zip')).infolist()]})

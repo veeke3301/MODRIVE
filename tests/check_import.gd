@@ -14,21 +14,36 @@ func run() -> void:
 	var failed:=files.is_empty()
 	var base:="user://probe-%d/" % Time.get_ticks_usec()
 	for i in files.size():
-		if not await check(files[i],base+str(i),limit):
+		var ok:=true
+		if OS.get_environment("MODRIVE_REVIEW")=="1":
+			var index:=Store.new(base+str(i)+"-review")
+			var cards:=await index.inspect(files[i],self)
+			print("items ",cards.size()," ",index.last_report.describe())
+			ok=not cards.is_empty()
+			for k in cards.size():
+				var c:Dictionary=cards[k]
+				print("selection ",c.title," ",c.kind," ",c.cover)
+				if c.cover:
+					var pic=await index.preview(c,self)
+					if not pic is Image: ok=false
+				if not await check(c.source,base+str(i)+"-"+str(k),limit,c.choice): ok=false
+			index.discard()
+		else: ok=await check(files[i],base+str(i),limit)
+		if not ok:
 			print("FAIL ",files[i].get_file())
 			failed=true
 	quit(1 if failed else 0)
 
-func check(path:String, folder:String, limit:int) -> bool:
+func check(path:String, folder:String, limit:int,choice:={}) -> bool:
 	var start:=Time.get_ticks_msec()
 	var store:=Store.new(folder)
 	var id:String
 	if limit:
 		store.job=Store.Job.new()
 		store.job.budget=limit*1048576
-		id=store.finish(store.prepare(path,"car",store.job))
+		id=store.finish(store.prepare(path,"car",store.job,choice))
 	else:
-		id=await store.install_async(path,"car",self)
+		id=await store.install_async(path,"car",self,choice)
 	print(path.get_file()," import_ms=",Time.get_ticks_msec()-start," ",store.last_report.describe())
 	if not id: return false
 	store=Store.new(folder)

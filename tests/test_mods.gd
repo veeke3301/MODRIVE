@@ -19,6 +19,7 @@ func _init() -> void:
 func run() -> void:
 	var dir := OS.get_cmdline_user_args()[0]
 	await test_import_pipeline(dir)
+	await test_collection(dir)
 	await test_native(dir)
 	await test_vehicle_config(dir)
 	test_corsa(dir)
@@ -383,3 +384,62 @@ func test_memory():
 	expect(job.parse_available("MemTotal: 100000 kB")==0,"missing available")
 	expect(job.compute_budget(4*1073741824,true)>job.compute_budget(4*1073741824,false),"maximum import mode")
 	expect(job.compute_budget(512*1048576,true)<128*1048576,"small memory stays bounded")
+
+func test_collection(dir:String) -> void:
+	var folder:=dir.path_join("selection")
+	var store:=Store.new(folder)
+	var source:=dir.path_join("collection.zip")
+	var sha:=FileAccess.get_sha256(source)
+	var cards:=await store.inspect(source,self)
+	expect(cards.size()==7,"two Beam trims, another car, two AC skins, highway and cabin")
+	var ids:=[]
+	var test_id:=""
+	for card in cards:
+		if card.title=="Sprint · Snow":
+			var image=await store.preview(card,self)
+			expect(image is Image and image.get_width()==8,"configuration image from archive")
+		if card.kind=="interior":
+			var model=await store.preview(card,self)
+			expect(model is Node3D and model.get_child_count()>0,"geometry for generated preview")
+			if model: model.free()
+		var id:=await store.install_choice(card,self)
+		expect(id and id==card.id and not id in ids,card.title+" · "+store.last_report.describe())
+		if id:
+			ids.append(id)
+			if card.title=="Sprint · Snow":
+				test_id=id
+				expect("Не удалось разобрать" not in store.last_report.describe(),"empty JBeam array column")
+	store.discard()
+	store=Store.new(folder)
+	expect(store.catalog.size()==7 and not store.issues,"re-open selected items")
+	for id in ids:
+		var model=store.load_mod(id)
+		expect(model!=null,"reloaded "+id)
+		if model: model.free()
+	var duplicates:=await store.inspect(source,self)
+	expect(duplicates.size()==7 and duplicates.all(func(c):return c.duplicate and not c.selected),"do not silently overwrite")
+	store.discard()
+	if test_id:
+		var before:=Store.Storage.bytes(store,test_id)
+		expect(before>FileAccess.get_size(source),"cache included in storage")
+		expect(not await store.install_async(dir.path_join("broken.glb"),"car",self,{},test_id),"reject invalid replacement")
+		expect(before==Store.Storage.bytes(store,test_id),"preserve previous version")
+		expect(await store.reinstall(test_id,self)==test_id,"rebuild from private copy")
+		ids.erase(test_id)
+		var adjacent:int=Store.Storage.bytes(store,ids[0])
+		var thumbnail:=folder.path_join(test_id+".preview.png")
+		FileAccess.open(thumbnail,FileAccess.WRITE).store_8(1)
+		expect(Store.Storage.remove(store,[test_id,"../collection"])==1,"delete exactly one selected trim")
+		expect(not FileAccess.file_exists(thumbnail) and not FileAccess.file_exists(folder.path_join(test_id+".v3.glb")) and adjacent==Store.Storage.bytes(store,ids[0]),"remove private derivatives only")
+		expect(Store.Storage.remove(store,ids)==6 and FileAccess.get_sha256(source)==sha,"bulk deletion leaves Downloads intact")
+		expect(not Store.new(folder).catalog and not store.labels.has_section_key("choice",test_id),"deletion survives reboot")
+	var manifest_cards:=await store.inspect(dir.path_join("bundle.zip"),self)
+	expect(manifest_cards.size()==2,"nested manifests")
+	for card in manifest_cards:
+		expect(await store.install_choice(card,self)==card.id,"nested selection "+card.title)
+	store.discard()
+	var maps:=await store.inspect(dir.path_join("desert_highway.glb"),self)
+	expect(maps.size()==1 and maps[0].kind=="map","standalone highway")
+	store.discard()
+	expect(not await store.inspect(dir.path_join("traversal.zip"),self),"scan rejects unsafe zip")
+	store.discard()
