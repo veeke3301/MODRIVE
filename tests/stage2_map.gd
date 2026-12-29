@@ -77,6 +77,25 @@ func data() -> Dictionary:
 	expect(roads.index(terrain),"build bounded road index")
 	return {"level":level,"terrain":terrain,"roads":roads}
 
+func test_root_paths() -> void:
+	for folder in ["","wrapper/test/"]:
+		var pack:=FakePack.new()
+		pack.choice={"folder":folder,"root_level":true}
+		var level:=Level.new()
+		level.pack=pack
+		level.folder=folder
+		pack.put(folder+"TheTerrain.ter","")
+		pack.put(folder+"art/props/bridge.dae","")
+		pack.put(folder+"nested/test.dae","")
+		pack.put("other/wall.dae","")
+		expect(level.resolve("/levels/test/TheTerrain.ter")==folder+"TheTerrain.ter","root level remaps absolute terrain path")
+		expect(level.resolve("art/props/bridge.dae")==folder+"art/props/bridge.dae","root level art")
+		expect(level.resolve("./test.dae",folder+"nested")==folder+"nested/test.dae","root level relative prefab reference")
+		expect(not level.resolve("../other/wall.dae") and not level.resolve("/levels/test/../other/wall.dae") and not level.resolve("https://example.org/bridge.dae"),"root level still rejects unsafe paths")
+		if folder: expect(not level.resolve("wall.dae","other"),"root level cannot leave its wrapper")
+		pack.choice.erase("root_level")
+		expect(not level.resolve("/levels/test/TheTerrain.ter"),"root mapping requires a recognized level")
+
 func test_scene_stream() -> void:
 	var dir:=ProjectSettings.globalize_path("user://stage2-lines-"+str(Time.get_ticks_usec()))
 	DirAccess.make_dir_recursive_absolute(dir)
@@ -244,6 +263,7 @@ func run() -> void:
 	var args:=OS.get_cmdline_user_args()
 	if args: await probe(args[0])
 	else:
+		test_root_paths()
 		test_scene_stream()
 		test_geometry(data())
 		test_prop_reports()

@@ -48,7 +48,20 @@ func resolve(value,base:="") -> String:
 	var path:String=value.to_lower().replace("\\","/").trim_prefix("/").trim_prefix("./")
 	if not Pack.Archive.safe_name(path): return ""
 	var marker:=("/"+folder).find("/levels/")
-	if marker<0: return ""
+	if marker<0:
+		# A stripped ZIP can start at the level root, possibly under an
+		# arbitrary packaging directory. Only the selected root may supply
+		# the part after /levels/<id>/, never an adjacent archive folder.
+		if not pack.choice.get("root_level",false): return ""
+		if path.begins_with("levels/"):
+			var end:=path.find("/",7)
+			if end<0: return ""
+			return pack.lookup.get(folder+path.substr(end+1),"")
+		if base and base.to_lower().begins_with(folder):
+			var relative:=base.to_lower()+"/"+path
+			if Pack.Archive.safe_name(relative) and pack.lookup.has(relative): return pack.lookup[relative]
+		if folder and path.begins_with(folder) and pack.lookup.has(path): return pack.lookup[path]
+		return pack.lookup.get(folder+path,"")
 	var prefix:=folder.left(marker)
 	# Never dereference host paths or other levels. Root-level shared assets must
 	# be present in the selected archive's allowlisted lookup.
