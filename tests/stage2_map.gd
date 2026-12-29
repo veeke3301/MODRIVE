@@ -11,6 +11,7 @@ var checks:=0
 var failures:=0
 
 class FakePack:
+	var zip:={"expanded_total":0}
 	var choice:={"folder":"outer/levels/test/"}
 	var report:=Report.new()
 	var job:=Job.new()
@@ -124,6 +125,29 @@ func test_geometry(d:Dictionary) -> void:
 	terrain.file.close()
 	DirAccess.remove_absolute(d.level.cache)
 
+func test_prop_reports() -> void:
+	var pack:=FakePack.new()
+	var level:=Level.new()
+	level.pack=pack
+	var props:=Props.new()
+	props.level=level
+	props.remaining=1048576
+	var path:="props/bridge.dae"
+	pack.put(path,'<COLLADA><library_geometries><geometry id="g"><mesh><lines count="1"/></mesh></geometry></library_geometries></COLLADA>')
+	var original=pack.report
+	props.model(path)
+	expect(pack.report==original and not original.error and original.describe().contains("bridge.dae · Линии DAE"),"prop DAE warnings retained without failing level")
+	var node:=Node3D.new()
+	props.models[path]={"meshes":[],"dedicated":null,"visible_shapes":[],"has_bounds":false}
+	var obj:={"collisionType":"None"}
+	props.groups[Vector2i.ZERO]=[[path,obj]]
+	props.build(node,Vector2i.ZERO)
+	expect(not original.describe().contains("Нет геометрии"),"disabled collision is intentional")
+	obj.collisionType="Visible Mesh"
+	props.build(node,Vector2i.ZERO)
+	expect(original.describe().contains("Нет геометрии для коллизии · bridge.dae") and not node.get_child_count(),"missing collision named without substitute")
+	node.free()
+
 func probe(input:String) -> void:
 	var store:=Store.new("user://stage2-level-probe-"+str(Time.get_ticks_usec()))
 	var cards:=await store.inspect(input,self)
@@ -150,6 +174,8 @@ func probe(input:String) -> void:
 func run() -> void:
 	var args:=OS.get_cmdline_user_args()
 	if args: await probe(args[0])
-	else: test_geometry(data())
+	else:
+		test_geometry(data())
+		test_prop_reports()
 	print("STAGE2_MAP ",checks," checks, ",failures," failures")
 	quit(0 if not failures else 1)

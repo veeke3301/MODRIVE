@@ -111,7 +111,8 @@ func model(path:String) -> Dictionary:
 	var original=pack.report
 	pack.report=Report.new()
 	var ok:=Dae.new().read(pack,self,self,path)
-	var error:String=pack.report.error
+	var local=pack.report
+	var error:String=local.error
 	pack.report=original
 	if not ok or error or (not current.get_surface_count() and pieces.is_empty() and collision_faces.is_empty()):
 		remaining=before
@@ -128,6 +129,8 @@ func model(path:String) -> Dictionary:
 			data.bounds=mesh.get_aabb() if not data.has_bounds else data.bounds.merge(mesh.get_aabb())
 			data.has_bounds=true
 		models[path]=data
+	for note in local.notes:
+		original.warn(path.get_file().left(96)+" · "+note.left(180))
 	pieces=[]
 	collision_faces=PackedVector3Array()
 	current=null
@@ -172,5 +175,7 @@ func build(parent:Node3D,key:Vector2i,collision:=true) -> void:
 						if shape:
 							shape.backface_collision=true
 							template.visible_shapes.append(shape)
+				if template.visible_shapes.is_empty():
+					level.pack.report.warn("Нет геометрии для коллизии · "+str(entry[0]).get_file().left(96))
 				for shape in template.visible_shapes: add_collider(parent,pose,shape)
 		placements+=1
