@@ -22,11 +22,18 @@ func filter_selection() -> void:
 	var prefix:String=choice.get("folder","")
 	var pc:String=choice.get("pc","")
 	var filtered:Array[String]=[]
+	# A level may reference shared assets under the same archive wrapper.
+	# Do not mix the files of other levels or vehicles into the lookup.
+	var level:=bool(choice.get("level",false))
+	var marker:=("/"+prefix).find("/levels/")
+	var wrapper:=prefix.left(marker) if marker>=0 else ""
 	for name in names:
 		var low:=name.to_lower()
 		if low.ends_with(".pc") and pc and name!=pc: continue
 		if prefix and not low.begins_with(prefix):
-			if "/vehicles/common/" not in ("/"+low) and "/art/sound/" not in ("/"+low): continue
+			if level:
+				if marker<0 or not (low.begins_with(wrapper+"art/") or low.begins_with(wrapper+"assets/")): continue
+			elif "/vehicles/common/" not in ("/"+low) and "/art/sound/" not in ("/"+low): continue
 		filtered.append(name)
 	names=filtered
 	lookup.clear()

@@ -19,14 +19,27 @@ func run() -> void:
 			var index:=Store.new(base+str(i)+"-review")
 			var cards:=await index.inspect(files[i],self)
 			print("items ",cards.size()," ",index.last_report.describe())
+			var filter:=OS.get_environment("MODRIVE_PC_FILTER").split(",",false)
+			var matched:={}
 			ok=not cards.is_empty()
 			for k in cards.size():
 				var c:Dictionary=cards[k]
-				print("selection ",c.title," ",c.kind," ",c.cover)
+				if not filter.is_empty():
+					var pc:String=c.choice.get("pc","")
+					var selected:=false
+					for requested in filter:
+						if pc==requested or pc.ends_with("/"+requested):
+							selected=true
+							matched[requested]=true
+					if not selected: continue
+				print("selection ",c.title," ",c.kind," ",c.choice.get("pc","")," ",c.cover)
 				if c.cover:
 					var pic=await index.preview(c,self)
 					if not pic is Image: ok=false
 				if not await check(c.source,base+str(i)+"-"+str(k),limit,c.choice): ok=false
+			if matched.size()!=filter.size():
+				print("FAIL unavailable requested PC(s): ",filter," matched=",matched.keys())
+				ok=false
 			index.discard()
 		else: ok=await check(files[i],base+str(i),limit)
 		if not ok:

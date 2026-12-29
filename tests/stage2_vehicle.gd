@@ -1,0 +1,155 @@
+extends SceneTree
+# Self-contained generated regression data. No commercial mod geometry/audio.
+const Pack=preload("res://mods/package_reader.gd")
+const Builder=preload("res://mods/vehicle_builder.gd")
+const Beam=preload("res://mods/beam_config.gd")
+const Dae=preload("res://mods/dae_reader.gd")
+const Report=preload("res://mods/mod_diagnostics.gd")
+const EngineSample=preload("res://mods/engine_sample.gd")
+var checks:=0
+var failures:=0
+
+func expect(ok:bool,label:String) -> void:
+	checks+=1
+	if not ok:
+		failures+=1
+		print("FAIL ",label)
+
+func put(zip:ZIPPacker,name:String,content:String) -> void:
+	zip.start_file(name)
+	zip.write_file(content.to_utf8_buffer())
+	zip.close_file()
+
+func dae(body:String) -> String:
+	return """<?xml version="1.0"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema">
+<asset><up_axis>Y_UP</up_axis></asset>
+<!-- > <float_array id="fake"> 0 1 2 </float_array> -->
+<library_geometries><geometry id="g" name="body &gt; high"><mesh>
+<source id="xyz"><float_array count="15">0 0 0 2 0 0 2 2 0 1 1 0 0 2 0</float_array>
+<technique_common><accessor count="5" stride="3"/></technique_common></source>
+<source id="normal"><float_array count="15">0 0 1 0 0 1 0 0 1 0 0 1 0 0 1</float_array>
+<technique_common><accessor count="5" stride="3"/></technique_common></source>
+<source id="uv"><float_array count="10">0 0 1 0 1 1 .5 .5 0 1</float_array>
+<technique_common><accessor count="5" stride="2"/></technique_common></source>
+<source id="empty"><float_array count="0"/></source>
+<vertices id="v"><input semantic="POSITION" source="#xyz"/><input semantic="NORMAL" source="#normal"/></vertices>
+"""+body+"</mesh></geometry></library_geometries></COLLADA>"
+
+func convert_dae(path:String,xml:String,budget:=85) -> Builder:
+	var out:=FileAccess.open(path,FileAccess.WRITE)
+	out.store_string(xml)
+	out.close()
+	var pack:=Pack.new()
+	var diag:=Report.new()
+	var job:=Pack.Job.new()
+	job.budget=budget*1048576
+	if not pack.open(path,"car",diag,path,job):
+		print(diag.describe())
+		return null
+	var writer:=Builder.new(pack)
+	var config:=Beam.new()
+	if not config.read(pack,writer) or not Dae.new().read(pack,writer,config,pack.models[0]):
+		print(diag.describe())
+		return null
+	return writer
+
+func test_dae(base:String) -> void:
+	var inputs:='<input semantic="VERTEX" source="#v" offset="0"/><input semantic="TEXCOORD" source="#uv" offset="0" set="0"/>'
+	var body:='<polygons count="1">'+inputs+'<p>0 1 2 3 4</p></polygons>'
+	body+='<tristrips count="1">'+inputs+'<p>0 1 4 2</p></tristrips>'
+	body+='<trifans count="1">'+inputs+'<p>0 1 3 4</p></trifans>'
+	body+='<triangles count="2">'+inputs+'<p>0 1 3</p><p>0 3 4</p></triangles>'
+	var xml:=dae(body)
+	# Valid comment and quoted '>' in an attribute, not mistaken for tags.
+	xml=xml.replace('body &gt; high','body > high')
+	var writer:=convert_dae(base+"/small.dae",xml)
+	expect(writer!=null and writer.doc.meshes.size()==4,"small XML, polygons, strips, fans and multiple p")
+	if writer:
+		var count:=0
+		for mesh in writer.doc.meshes:
+			var prim:Dictionary=mesh.primitives[0]
+			count+=writer.doc.accessors[prim.indices].count
+			expect(prim.attributes.has("NORMAL") and prim.attributes.has("TEXCOORD_0"),"shared VERTEX normal and UV")
+		expect(count==27,"triangulate concave polygon, strips/fans and two triangles")
+		var prim:Dictionary=writer.doc.meshes[0].primitives[0]
+		var pview:Dictionary=writer.doc.bufferViews[writer.doc.accessors[prim.attributes.POSITION].bufferView]
+		var iview:Dictionary=writer.doc.bufferViews[writer.doc.accessors[prim.indices].bufferView]
+		var area:=0.0
+		for i in range(0,iview.byteLength,12):
+			var points:=PackedVector3Array()
+			for j in 3:
+				var index:int=writer.binary.decode_u32(iview.byteOffset+i+j*4)
+				var offset:int=pview.byteOffset+index*12
+				points.append(Vector3(writer.binary.decode_float(offset),writer.binary.decode_float(offset+4),writer.binary.decode_float(offset+8)))
+			area+=absf((points[1]-points[0]).cross(points[2]-points[0]).z)*.5
+		expect(is_equal_approx(area,3.0),"concave polygon area, not overlapping fan")
+	# Force the disk-spooled index path (8 MiB threshold) with identical data.
+	var big:=xml.replace("<library_geometries>"," ".repeat(9*1048576)+"<library_geometries>")
+	var streamed:=convert_dae(base+"/large.dae",big)
+	expect(streamed!=null and writer!=null and streamed.binary==writer.binary,"large XML preserves identical geometry")
+	expect(convert_dae(base+"/broken.dae",dae('<triangles count="1">'+inputs+'<p>0 1 x</p></triangles>'))==null,"reject malformed integer index")
+
+func test_beam(base:String) -> void:
+	var path:=base+"/slots.zip"
+	var zip:=ZIPPacker.new()
+	zip.open(path)
+	put(zip,"vehicles/common/info.json",'{"default_pc":"wrong"}')
+	put(zip,"vehicles/sample/info.json",'{"default_pc":"standard"}')
+	put(zip,"vehicles/sample/body.dae","<COLLADA/>")
+	put(zip,"vehicles/sample/standard.pc",'{"parts":{"option":""}}')
+	put(zip,"vehicles/sample/alt.pc",'{"parts":{"body":"alt"}}')
+	var jbeam:="""{
+ // Missing commas and literal decimals
+ "frame":{"slotType":"main" "slots":[["type","default","description"] ["body","standard","Body"] ["option","addon","Optional"]]
+ "flexbodies":[["mesh","[group]"] ["mixed",[]] ["mixed",["wheel_FR"],{"pos":{"x":+.8}}]]
+ "camerasInternal":[["dash", .3, -.2, 1.2]]}
+ "standard":{"slotType":"body" "flexbodies":[["standard_mesh",[]]]}
+ "alt":{"slotType":["body"] "flexbodies":[["alt_mesh",[]]]}
+ "addon":{"slotType":"option" "flexbodies":[["option_mesh",[]]]}
+}"""
+	put(zip,"vehicles/sample/parts.jbeam",jbeam)
+	zip.close()
+	var pack:=Pack.new()
+	var diag:=Report.new()
+	expect(pack.open(path,"car",diag),"open selected vehicle ZIP")
+	var beam:=Beam.new()
+	var writer:=Builder.new(pack)
+	expect(beam.read(pack,writer),"parse JBeam comments, implicit separators and decimal literals")
+	expect(beam.keep.has("standard_mesh") and not beam.keep.has("alt_mesh") and not beam.keep.has("option_mesh"),"slot defaults plus explicit empty PC slot")
+	expect(beam.transforms.get("mixed",[]).size()==2,"preserve mixed default and transformed mesh instances")
+	expect(beam.vehicle.eye!=null and is_equal_approx(beam.vehicle.eye[0],-.3),"literal camera")
+	expect(not "Не удалось разобрать" in diag.describe(),"no false JBeam parse diagnostics")
+	DirAccess.remove_absolute(path)
+
+func test_audio(base:String) -> void:
+	var quiet:=PackedByteArray()
+	quiet.resize(4096)
+	for i in 2048: quiet.encode_s16(i*2,400 if i%2 else -400)
+	var original:=quiet.duplicate()
+	var normalized:=EngineSample.normalized_wave(quiet.duplicate(),44100,1)
+	expect(normalized!=null and normalized.loop_end==2048 and abs(normalized.data.decode_s16(0))>1000,"normalize quiet PCM")
+	expect(quiet==original,"private normalization input leaves source samples intact")
+	var loud:=PackedByteArray()
+	loud.resize(2048)
+	for i in 1024: loud.encode_s16(i*2,-32767 if i%2==0 else 32767)
+	normalized=EngineSample.normalized_wave(loud,44100,1)
+	expect(normalized!=null and abs(normalized.data.decode_s16(0))<6000,"attenuate loud PCM without clipping")
+	var silent:=PackedByteArray()
+	silent.resize(1024)
+	normalized=EngineSample.normalized_wave(silent,44100,1)
+	expect(normalized!=null and normalized.data==silent,"leave silence unchanged")
+	var ogg_path:=OS.get_environment("MODRIVE_TEST_OGG")
+	if ogg_path:
+		var clip:=AudioStreamOggVorbis.load_from_buffer(FileAccess.get_file_as_bytes(ogg_path))
+		var decoded:=EngineSample.new().ogg_pcm(clip,Pack.Job.new())
+		expect(decoded!=null and decoded.loop_mode==AudioStreamWAV.LOOP_FORWARD and decoded.loop_end>1000,"bounded Ogg decode/normalization")
+
+func _init() -> void:
+	var base:="user://stage2-vehicle-"+str(Time.get_ticks_usec())
+	DirAccess.make_dir_recursive_absolute(base)
+	test_dae(base)
+	test_beam(base)
+	test_audio(base)
+	print("stage2 vehicle: ",checks," checks, ",failures," failures")
+	quit(1 if failures else 0)

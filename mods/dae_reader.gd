@@ -13,6 +13,7 @@ var basis:=Transform3D.IDENTITY
 var floats_left:=0
 var instances:=0
 var xml_count:=0
+var parse_error:=""
 var spool
 var library_nodes:={}
 var active_nodes:={}
@@ -29,7 +30,9 @@ func parse(data:PackedByteArray) -> Dictionary:
 	while true:
 		var result:=xml.read()
 		if result==ERR_FILE_EOF: break
-		if result!=OK or stack.size()>80 or xml_count>120000 or pack.job.cancelled(): return {}
+		if result!=OK or stack.size()>80 or xml_count>120000 or pack.job.cancelled():
+			parse_error="строка "+str(xml.get_current_line()+1)+" · XML "+error_string(result)
+			return {}
 		var top:Dictionary=stack.back()
 		match xml.get_node_type():
 			XMLParser.NODE_ELEMENT:
@@ -52,7 +55,7 @@ func parse(data:PackedByteArray) -> Dictionary:
 				stack.pop_back()
 			XMLParser.NODE_TEXT, XMLParser.NODE_CDATA:
 				if stack.size()>1 and top.tag in ["float_array","p","vcount"]:
-					var part:=parse_numbers(xml.get_node_data())
+					var part:=parse_numbers(xml.get_node_data(),top.tag in ["p","vcount"])
 					if report.error: return {}
 					if top.has("values_array"): top.values_array.append_array(part)
 					else: top["values_array"]=part
@@ -82,7 +85,7 @@ func value(n:Dictionary,tag:String) -> String:
 
 # Store large XML numeric sections as compact arrays. UTF-32 text from one
 # element can be released before the parser moves to the next element.
-func parse_numbers(text:String) -> PackedFloat32Array:
+func parse_numbers(text:String,integer:=false) -> PackedFloat32Array:
 	var result:=PackedFloat32Array()
 	var offset:=0
 	while offset<text.length():
@@ -94,6 +97,13 @@ func parse_numbers(text:String) -> PackedFloat32Array:
 				report.fail("Слишком длинное число в DAE · "+file)
 				return PackedFloat32Array()
 		var chunk:=text.substr(offset,end-offset).replace("\n"," ").replace("\t"," ").replace("\r"," ")
+		# Index tokens must be true integers; split_floats alone would
+		# silently turn malformed strings into zero.
+		if integer:
+			for token in chunk.split(" ",false):
+				if not token.is_valid_int() or token.to_int()<0 or token.to_int()>=16777216:
+					report.fail("Некорректный целочисленный индекс DAE · "+file)
+					return PackedFloat32Array()
 		var values:=chunk.split_floats(" ",false)
 		floats_left-=values.size()
 		if floats_left<0:
@@ -104,7 +114,7 @@ func parse_numbers(text:String) -> PackedFloat32Array:
 	return result
 
 func numbers(n:Dictionary) -> PackedFloat32Array:
-	if n.has("span"): return spool.numbers(n.span,self)
+	if n.has("span"): return spool.numbers(n.span,self,n.get("tag") in ["p","vcount"])
 	if n.has("values_array"): return n.values_array
 	return parse_numbers(n.get("text",""))
 
@@ -131,7 +141,7 @@ func convert_document() -> bool:
 	var root:=parse(raw)
 	raw=PackedByteArray()
 	if spool and spool.cursor!=spool.ranges.size(): return report.fail("Повреждён индекс DAE · "+file)
-	if root.get("tag")!="COLLADA": return report.fail("Неверный или слишком сложный XML COLLADA · "+file)
+	if root.get("tag")!="COLLADA": return report.fail("Неверный или слишком сложный XML COLLADA · "+file+(" · "+parse_error if parse_error else ""))
 	var asset:=child(root,"asset")
 	var unit:=attr(child(asset,"unit"),"meter","1").to_float()
 	if not is_finite(unit) or unit<=0 or unit>1000: return report.fail("Неизвестный масштаб DAE · "+file)
@@ -227,6 +237,7 @@ func visit(n:Dictionary, pose:Transform3D,depth:=0) -> bool:
 
 func mesh(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary) -> bool:
 	# JBeam translations are already in metres, including on centimetre DAE exports.
+	if not "vehicle" in config: return mesh_copy(geo,label,pose,bindings)
 	var copies:Array=config.transforms.get(label.to_lower(),[])
 	if not copies: return mesh_copy(geo,config.vehicle.label(label,0,label),pose,bindings)
 	var axes:=Transform3D(basis.basis.orthonormalized(),Vector3.ZERO)
@@ -244,58 +255,109 @@ func mesh_copy(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary)
 		if not pack.job.headroom(8388608): return report.fail("Не хватает свободной памяти для сетки DAE.")
 	var data:=child(geo,"mesh")
 	var sources:={}
+	var vertices:={}
 	for src in each(data,"source"):
-		var raw:=child(src,"float_array")
-		if not raw: continue
 		var acc:=child(child(src,"technique_common"),"accessor")
-		var step:=attr(acc,"stride","3").to_int()
+		var raw:=child(src,"float_array")
+		var requested:=attr(acc,"source").trim_prefix("#")
+		if requested:
+			raw={}
+			for candidate in each(src,"float_array"):
+				if attr(candidate,"id")==requested:
+					raw=candidate
+					break
+		if not raw: continue
+		var step:=attr(acc,"stride",str(maxi(1,each(acc,"param").size())) if each(acc,"param") else "3").to_int()
 		var offset:=attr(acc,"offset","0").to_int()
 		if attr(raw,"count")=="0": continue
 		var values:=numbers(raw)
 		if step<1 or step>32 or offset<0 or values.is_empty() or offset>=values.size():
 			return report.fail("Повреждён массив DAE · "+label)
-		sources[attr(src,"id")]=[values,step,offset]
+		var limit:=attr(acc,"count",str((values.size()-offset)/step)).to_int()
+		var declared_count:=attr(raw,"count",str(values.size())).to_int()
+		if declared_count!=values.size() or limit<1 or limit>(values.size()-offset)/step:
+			report.warn("Пропущен некорректный источник DAE · "+attr(src,"id").left(80))
+			continue
+		sources[attr(src,"id")]=[values,step,offset,limit]
 	for verts in each(data,"vertices"):
+		var channels:={}
 		for input in each(verts,"input"):
-			if attr(input,"semantic")!="POSITION": continue
+			var sem:=attr(input,"semantic")
 			var key:=attr(input,"source").trim_prefix("#")
-			if sources.has(key): sources[attr(verts,"id")]=sources[key]
+			if sem in ["POSITION","NORMAL","TEXCOORD"] and sources.has(key): channels[sem]=sources[key]
+		vertices[attr(verts,"id")]=channels
 	var after_sources:=floats_left
 	for block in data.get("children",[]):
 		if spool: floats_left=after_sources
-		if block.tag not in ["triangles","polylist"]: continue
+		if block.tag not in ["triangles","polylist","polygons","tristrips","trifans"]:
+			if block.tag in ["lines","linestrips"]: report.warn("Линии DAE не являются поверхностью · "+label.left(80))
+			continue
 		var symbol:=attr(block,"material")
 		var key:String=bindings.get(symbol,symbol)
 		var appearance:Array=materials.get(key,[key if key else label,{}])
 		var mat:Dictionary=config.material(appearance[0],appearance[1],file.get_base_dir())
-		if not primitive(block,label,pose,sources,mat):
+		if not primitive(block,label,pose,sources,vertices,mat):
 			return report.fail("Повреждены индексы DAE · "+label+" · "+file)
 	return true
 
-func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary,mat:Dictionary) -> bool:
+func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary,vertices:Dictionary,mat:Dictionary) -> bool:
 	var size:=0
 	var inputs:={}
+	# VERTEX can contain multiple streams with the same index (normal
+	# and texture coordinates as well as position). Explicit input sets
+	# have priority, especially TEXCOORD set 0.
 	for inp in each(block,"input"):
 		var offset:=attr(inp,"offset","0").to_int()
 		if offset<0 or offset>31: return false
 		size=maxi(size,offset+1)
+		if attr(inp,"semantic")!="VERTEX": continue
+		var ref:=attr(inp,"source").trim_prefix("#")
+		if not vertices.has(ref): return false
+		for sem in vertices[ref]:
+			var src:Array=vertices[ref][sem]
+			inputs[sem]=[offset,src[0],src[1],src[2],src[3]]
+	var uv_set:=0x7fffffff
+	for inp in each(block,"input"):
 		var sem:=attr(inp,"semantic")
-		if sem=="VERTEX": sem="POSITION"
-		if sem not in ["POSITION","NORMAL","TEXCOORD"] or sem in inputs: continue
+		if sem not in ["POSITION","NORMAL","TEXCOORD"]: continue
+		var offset:=attr(inp,"offset","0").to_int()
+		var set_id:=attr(inp,"set","0").to_int()
+		if sem=="TEXCOORD" and set_id>=uv_set: continue
 		var ref:=attr(inp,"source").trim_prefix("#")
 		if not sources.has(ref): return false
 		var src:Array=sources[ref]
-		if src[1]<(2 if sem=="TEXCOORD" else 3): return false
-		inputs[sem]=[offset,src[0],src[1],src[2]]
-	if not inputs.has("POSITION"): return false
-	var refs:=numbers(child(block,"p"))
-	if refs.is_empty() or refs.size()%size or refs.size()/size>6000000: return false
-	for index in refs:
-		if not is_finite(index) or index<0 or index>=16777216 or index!=floorf(index): return false
-	var poly:=numbers(child(block,"vcount"))
-	if block.tag=="polylist" and poly.is_empty(): return false
+		if sem=="TEXCOORD": uv_set=set_id
+		inputs[sem]=[offset,src[0],src[1],src[2],src[3]]
+	if not inputs.has("POSITION") or size==0: return false
+	for sem in inputs:
+		if inputs[sem][2]<(2 if sem=="TEXCOORD" else 3): return false
+	var refs:=PackedFloat32Array()
+	var faces:=PackedInt32Array()
 	var count:=attr(block,"count").to_int()
-	if count<1 or count>2000000 or (poly and count!=poly.size()) or (not poly and count*3*size!=refs.size()): return false
+	if not attr(block,"count").is_valid_int() or count<0 or count>2000000: return false
+	if count==0: return true
+	if block.tag=="polygons" and each(block,"ph"):
+		report.warn("Многоугольники DAE с отверстиями не поддержаны · "+label.left(80))
+		return false
+	for p in each(block,"p"):
+		var run:=numbers(p)
+		if run.is_empty() or run.size()%size or refs.size()/size+run.size()/size>6000000: return false
+		for index in run:
+			if not is_finite(index) or index<0 or index>=16777216 or index!=floorf(index): return false
+		refs.append_array(run)
+		if block.tag in ["polygons","tristrips","trifans"]:
+			faces.append(run.size()/size)
+		elif block.tag=="triangles":
+			if (run.size()/size)%3: return false
+			var old:=faces.size()
+			if faces.resize(old+run.size()/size/3)!=OK: return false
+			for i in range(old,faces.size()): faces[i]=3
+	if block.tag=="polylist":
+		var poly:=numbers(child(block,"vcount"))
+		for n in poly:
+			if not is_finite(n) or n!=floorf(n) or n<3 or n>4096: return false
+			faces.append(int(n))
+	if faces.size()!=count or refs.is_empty(): return false
 	var pos:=PackedVector3Array()
 	var norm:=PackedVector3Array()
 	var uv:=PackedVector2Array()
@@ -309,33 +371,67 @@ func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary
 	var flip:=pose.basis.determinant()<0
 	for face in count:
 		if face%2048==0 and pack.job.cancelled(): return false
-		if poly and (not is_finite(poly[face]) or poly[face]!=floorf(poly[face])): return false
-		var n:=int(poly[face]) if poly else 3
-		if n<3 or n>4096 or start+n*size>refs.size(): return false
-		var first:=0
-		var prev:=0
+		var n:=faces[face]
+		if n<3 or n>(2000000 if block.tag in ["tristrips","trifans"] else 4096) or start+n*size>refs.size(): return false
+		var corners:=PackedInt32Array()
 		for j in n:
+			if j%16384==0 and pack.job.cancelled(): return false
 			var key:=Vector3i(int(refs[start+a[0]]),int(refs[start+b[0]]) if b else 0,int(refs[start+c[0]]) if c else 0)
 			start+=size
 			if not lookup.has(key):
 				if pos.size()>mini(1500000,pack.job.budget/160): return false
 				lookup[key]=pos.size()
 				var p:int=key.x*a[2]+a[3]
-				if key.x<0 or p+2>=a[1].size(): return false
+				if key.x<0 or key.x>=a[4] or p+2>=a[1].size(): return false
 				pos.append(pose*Vector3(a[1][p],a[1][p+1],a[1][p+2]))
 				if b:
 					p=key.y*b[2]+b[3]
-					if key.y<0 or p+2>=b[1].size(): return false
+					if key.y<0 or key.y>=b[4] or p+2>=b[1].size(): return false
 					norm.append((normal_matrix*Vector3(b[1][p],b[1][p+1],b[1][p+2])).normalized())
 				if c:
 					p=key.z*c[2]+c[3]
-					if key.z<0 or p+1>=c[1].size(): return false
+					if key.z<0 or key.z>=c[4] or p+1>=c[1].size(): return false
 					uv.append(Vector2(c[1][p],1-c[1][p+1]))
-			var current:int=lookup[key]
-			if j==0: first=current
-			if j>=2:
-				idx.append(first)
-				idx.append(current if flip else prev)
-				idx.append(prev if flip else current)
-			prev=current
+			corners.append(lookup[key])
+		if block.tag=="tristrips":
+			for j in range(2,n):
+				append_triangle(idx,corners[j-2],corners[j-1],corners[j],flip!=(j%2!=0))
+		elif block.tag=="trifans" or n==3:
+			for j in range(2,n): append_triangle(idx,corners[0],corners[j-1],corners[j],flip)
+		else:
+			if not polygon(idx,corners,pos,flip):
+				report.warn("Вырожденный/самопересекающийся многоугольник DAE · "+label.left(80))
+				return false
 	return start==refs.size() and builder.surface(label,pos,norm,uv,idx,mat)
+
+static func append_triangle(idx:PackedInt32Array,a:int,b:int,c:int,flip:bool) -> void:
+	idx.append(a)
+	idx.append(c if flip else b)
+	idx.append(b if flip else c)
+
+# Project a planar polygon onto its largest normal component. A simple
+# fan corrupts concave panels/road polygons. Preserve its original winding.
+static func polygon(idx:PackedInt32Array,corners:PackedInt32Array,pos:PackedVector3Array,flip:bool) -> bool:
+	var normal:=Vector3.ZERO
+	var origin:=pos[corners[0]]
+	for i in corners.size():
+		normal+=(pos[corners[i]]-origin).cross(pos[corners[(i+1)%corners.size()]]-origin)
+	var axis:=normal.abs().max_axis_index()
+	if normal.length_squared()<1e-20: return false
+	var projected:=PackedVector2Array()
+	for i in corners:
+		var p:=pos[i]-origin
+		match axis:
+			0: projected.append(Vector2(p.y,p.z))
+			1: projected.append(Vector2(p.z,p.x))
+			2: projected.append(Vector2(p.x,p.y))
+	var clockwise:=Geometry2D.is_polygon_clockwise(projected)
+	var triangles:=Geometry2D.triangulate_polygon(projected)
+	if triangles.size()!=3*(corners.size()-2): return false
+	for i in range(0,triangles.size(),3):
+		var a:=triangles[i]
+		var b:=triangles[i+1]
+		var c:=triangles[i+2]
+		var tri_clockwise:=(projected[b]-projected[a]).cross(projected[c]-projected[a])<0
+		append_triangle(idx,corners[a],corners[b],corners[c],flip!=(tri_clockwise!=clockwise))
+	return true

@@ -30,36 +30,11 @@ func accessor(bytes:PackedByteArray, count:int, kind:String, component:=5126) ->
 # Some exporters stop the block-compressed mip chain at 4x4. Decode the
 # full-resolution level on its own. Godot builds fresh mipmaps on upload.
 static func base_dds(raw:PackedByteArray, dims:Vector2i) -> PackedByteArray:
-	var fourcc:=raw.decode_u32(84)
-	var start:=128
-	var block:=0
-	match fourcc:
-		0x31545844,0x31495441,0x55344342: block=8 # DXT1, ATI1, BC4U
-		0x33545844,0x35545844,0x32495441,0x55354342: block=16
-		0x30315844:
-			if raw.size()<148 or raw.decode_u32(132)!=3 or raw.decode_u32(136)&4 or raw.decode_u32(140)!=1: return PackedByteArray()
-			start=148
-			match raw.decode_u32(128):
-				71,72,80,81: block=8
-				74,75,77,78,83,84,95,96,98,99: block=16
-	if not block: return raw
-	var end:=start+((dims.x+3)/4)*((dims.y+3)/4)*block
-	if end>raw.size(): return PackedByteArray()
-	var base:=raw.slice(0,end)
-	base.encode_u32(8,(base.decode_u32(8)&~0x20008)|0x80000)
-	base.encode_u32(20,end-start)
-	base.encode_u32(28,1)
-	base.encode_u32(108,0x1000)
-	return base
+	return Textures.base_dds(raw,dims)
 
 func decode_image(key:String, raw:PackedByteArray, palette:=false) -> Image:
-	var dds:=raw.size()>=128 and raw.decode_u32(0)==0x20534444
-	var dims:=Textures.dimensions(raw)
-	if dds:
-		dims=Vector2i(raw.decode_u32(16),raw.decode_u32(12))
-		if raw.decode_u32(4)!=124 or raw.decode_u32(24)>1 or raw.decode_u32(28)>16 or raw.decode_u32(112)!=0:
-			dims=Vector2i.ZERO
-		if raw.decode_u32(84)==0x30315844 and (raw.size()<148 or raw.decode_u32(140)!=1): dims=Vector2i.ZERO
+	var dds:=Textures.is_dds(raw)
+	var dims:=Textures.dds_dimensions(raw) if dds else Textures.dimensions(raw)
 	if dims.x<=0 or dims.y<=0 or dims.x>Textures.LIMIT or dims.y>Textures.LIMIT:
 		report.warn("Не читается 2D-текстура · "+key)
 		return null
@@ -67,20 +42,8 @@ func decode_image(key:String, raw:PackedByteArray, palette:=false) -> Image:
 	if not image_limits.can_decode(dims) or doc.images.size()>=256 or (dims.x*dims.y>1048576 and not pack.job.headroom(dims.x*dims.y*8)):
 		report.warn("Исчерпан бюджет текстур · "+key)
 		return null
-	var pic:=Image.new()
-	var result:int
-	if dds:
-		var level:=base_dds(raw,dims)
-		if level.is_empty():
-			report.warn("Повреждён базовый слой DDS · "+key)
-			return null
-		result=pic.load_dds_from_buffer(level)
-		if result==OK and pic.is_compressed(): result=pic.decompress()
-	else:
-		result=pic.load_png_from_buffer(raw) if raw[0]==137 else pic.load_jpg_from_buffer(raw)
-	if result!=OK or pic.get_size()!=dims:
-		report.warn("Пропущена несовместимая текстура · "+key)
-		return null
+	var pic:=Textures.decode_dds(raw,dims) if dds else Textures.decode(raw,dims)
+	if not pic: report.warn("Пропущена несовместимая текстура · "+key)
 	return pic
 
 # Palette masks with a single RGB primary choose one vehicle paint.
@@ -193,10 +156,10 @@ func material(m:Dictionary) -> int:
 	if m.get("ao",-1)>=0: out["occlusionTexture"]={"index":m.ao}
 	if m.get("emission",-1)>=0: out["emissiveTexture"]={"index":m.emission}
 	if m.has("glow"): out["emissiveFactor"]=m.glow
-	if m.get("alpha",false) or (pbr.baseColorFactor[3]<1 and not m.get("cut",false)): out["alphaMode"]="BLEND"
-	elif m.get("cut",false):
+	if m.get("cut",false):
 		out["alphaMode"]="MASK"
 		out["alphaCutoff"]=m.get("threshold",0.5)
+	elif m.get("alpha",false) or pbr.baseColorFactor[3]<1: out["alphaMode"]="BLEND"
 	materials[key]=doc.materials.size()
 	doc.materials.append(out)
 	return materials[key]

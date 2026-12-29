@@ -64,21 +64,35 @@ func index_xml(size:int) -> PackedByteArray:
 				if body.size()<1024 or not body.get_string_from_utf8().strip_edges().is_empty(): xml.append_array(body)
 			pos=lt
 			if pos==pending.size(): break
-			var gt:=pending.find(62,pos)
+			# Tag termination is not the first '>' when inside an attribute.
+			# Exporters also include comments containing markup-like text.
+			var gt:=markup_end(pending,pos)
 			if gt<0: break
 			if gt-lt>65536: return PackedByteArray()
 			var markup:=pending.slice(lt,gt+1)
-			var tag:=markup.get_string_from_utf8().replace("\n"," ").replace("\t"," ").replace("\r"," ").get_slice(" ",0).trim_suffix(">")
+			var text:=markup.get_string_from_utf8()
+			if text.begins_with("<!--") or text.begins_with("<?"):
+				if numeric: return PackedByteArray()
+				pos=gt+1
+				continue
+			if text.begins_with("<!"):
+				# CDATA/DOCTYPE inside a numeric stream cannot be treated as
+				# plain numbers; do not resolve or expand entity definitions.
+				return PackedByteArray()
+			var tag:=text.replace("\n"," ").replace("\t"," ").replace("\r"," ").get_slice(" ",0).trim_suffix(">").trim_suffix("/")
 			var key:=tag.trim_prefix("<").trim_prefix("/").get_slice(":",tag.count(":"))
 			if numeric:
 				if not tag.begins_with("</") or key!=numeric: return PackedByteArray()
 				ranges.append([start,base+lt-start])
 				numeric=""
 			elif not tag.begins_with("</") and key in ["p","vcount","float_array"]:
-				if markup[markup.size()-2]==47: return PackedByteArray()
-				numeric=key
-				start=base+gt+1
+				if markup[markup.size()-2]==47:
+					ranges.append([base+gt,0])
+				else:
+					numeric=key
+					start=base+gt+1
 			xml.append_array(markup)
+
 			pos=gt+1
 			tags+=1
 			if tags>240000 or xml.size()>limit: return PackedByteArray()
@@ -88,7 +102,28 @@ func index_xml(size:int) -> PackedByteArray:
 	if numeric or pending: return PackedByteArray()
 	return xml
 
-func numbers(span:Array,reader) -> PackedFloat32Array:
+static func markup_end(data:PackedByteArray,start:int) -> int:
+	# Return -1 when the terminator crosses a chunk boundary. The caller
+	# retains the pending bytes, capped at 64 KiB.
+	if data.size()-start<4: return -1
+	if data[start+1]==33 and data[start+2]==45 and data[start+3]==45:
+		for i in range(start+4,data.size()-2):
+			if data[i]==45 and data[i+1]==45 and data[i+2]==62: return i+2
+		return -1
+	if data[start+1]==63:
+		for i in range(start+2,data.size()-1):
+			if data[i]==63 and data[i+1]==62: return i+1
+		return -1
+	var quote:=0
+	for i in range(start+1,data.size()):
+		var c:=data[i]
+		if quote:
+			if c==quote: quote=0
+		elif c==34 or c==39: quote=c
+		elif c==62: return i
+	return -1
+
+func numbers(span:Array,reader,integer:=false) -> PackedFloat32Array:
 	var out:=PackedFloat32Array()
 	var remaining:int=span[1]
 	stream.seek(span[0])
@@ -103,7 +138,7 @@ func numbers(span:Array,reader) -> PackedFloat32Array:
 			return PackedFloat32Array()
 		if end<buffer.size(): stream.seek(stream.get_position()-(buffer.size()-end))
 		remaining-=end
-		var part:PackedFloat32Array=reader.parse_numbers(buffer.slice(0,end).get_string_from_utf8())
+		var part:PackedFloat32Array=reader.parse_numbers(buffer.slice(0,end).get_string_from_utf8(),integer)
 		if pack.report.error: return PackedFloat32Array()
 		out.append_array(part)
 		work+=part.size()

@@ -20,6 +20,11 @@ var spawns:=[]
 var metadata_bytes:=0
 var node_count:=0
 var chunks:=0
+var skipped:={}
+var records:=0
+var prefab_stack:={}
+var persistent_ids:={}
+var legacy=preload("res://mods/legacy_materials.gd").new()
 
 static func xyz(v) -> Vector3:
 	return AXES*Vector3(v[0],v[1],v[2])
@@ -36,15 +41,28 @@ static func rotation(a) -> Basis:
 	if absf(b.determinant()-1)>.05: return Basis.IDENTITY
 	return AXES*b.orthonormalized()*AXES.inverse()
 
-func resolve(value) -> String:
+func resolve(value,base:="") -> String:
 	if not value is String: return ""
 	var path:String=value.to_lower().replace("\\","/").trim_prefix("/").trim_prefix("./")
 	if not Pack.Archive.safe_name(path): return ""
+	var marker:=("/"+folder).find("/levels/")
+	if marker<0: return ""
+	var prefix:=folder.left(marker)
+	# Never dereference host paths or other levels. Root-level shared assets must
+	# be present in the selected archive's allowlisted lookup.
 	if path.begins_with("levels/"):
-		var prefix:=folder.find("levels/")
-		path=folder.left(prefix)+path
-	elif not path.begins_with(folder): path=folder+path
-	if not path.begins_with(folder): return ""
+		path=prefix+path
+		if not path.begins_with(folder): return ""
+	elif path.begins_with("art/") or path.begins_with("assets/"):
+		var local:String=pack.lookup.get(folder+path,"")
+		if local: return local
+		path=prefix+path
+	elif not path.begins_with(folder) and not path.begins_with(prefix+"art/") and not path.begins_with(prefix+"assets/"):
+		if base and Pack.Archive.safe_name(base.to_lower()+"/"+path):
+			var rel:=base.to_lower()+"/"+path
+			if rel.begins_with(folder) and pack.lookup.has(rel): return pack.lookup[rel]
+		path=folder+path
+	if not path.begins_with(folder) and not path.begins_with(prefix+"art/") and not path.begins_with(prefix+"assets/"): return ""
 	return pack.lookup.get(path,"")
 
 func parse(text:String) -> Dictionary:
@@ -61,107 +79,257 @@ func read_text(name:String) -> String:
 		return ""
 	return pack.bytes(name).get_string_from_utf8().trim_prefix("\ufeff")
 
-func index_object(record:Dictionary) -> void:
-	if record.get("hidden")==true: return
+static func vector_ok(v) -> bool:
+	if not v is Array or v.size()!=3: return false
+	for n in v:
+		if not (n is float or n is int) or not is_finite(n) or absf(n)>150000: return false
+	return true
+
+static func enabled(value) -> bool:
+	if value is bool: return value
+	if value is int or value is float: return value==1
+	return value is String and value.to_lower() in ["1","true"]
+
+func skipped_object(reason:String) -> void:
+	skipped[reason]=int(skipped.get(reason,0))+1
+
+func index_object(record:Dictionary,source:="",pose:=Transform3D.IDENTITY) -> void:
+	if enabled(record.get("hidden",false)): return
+	var clazz:String=str(record.get("class","")).to_lower()
+	if clazz in ["","simgroup","simset","missiongroup"]: return
 	var pos=record.get("position",[0,0,0])
-	if not Pack.vector_ok(pos): return
-	if not record.has("position"): record["position"]=pos
-	match record.get("class"):
-		"TerrainBlock":
+	if not vector_ok(pos):
+		skipped_object("Некорректная позиция · "+clazz.left(50))
+		return
+	if clazz!="terrainblock": record["position"]=pos
+	var pid=record.get("persistentId")
+	if pose==Transform3D.IDENTITY and not prefab_stack and pid is String and pid and pid.length()<=128:
+		if persistent_ids.has(pid): return
+		persistent_ids[pid]=true
+	match clazz:
+		"terrainblock":
+			if prefab_stack: return
 			if not terrain: terrain=record
-			else: pack.report.warn("Доступен первый блок рельефа.")
-		"SpawnSphere","PlayerSpawnSphere":
-			if spawns.size()<1024: spawns.append(record)
-		"TSStatic":
-			if props.size()>=mini(12000,pack.job.budget/8192):
+			else: skipped_object("Дополнительные блоки рельефа")
+		"spawnsphere","playerspawnsphere":
+			if spawns.size()<1024:
+				if pose!=Transform3D.IDENTITY:
+					var at:=AXES.inverse()*(pose*xyz(pos))
+					record["position"]=[at.x,at.y,at.z]
+					var rot:=AXES.inverse()*pose.basis.orthonormalized()*rotation(record.get("rotationMatrix"))*AXES
+					record["rotationMatrix"]=[rot.x.x,rot.x.y,rot.x.z,rot.y.x,rot.y.y,rot.y.z,rot.z.x,rot.z.y,rot.z.z]
+				spawns.append(record)
+		"tsstatic":
+			if props.size()>=mini(200000,pack.job.budget/2048):
 				pack.report.fail("Превышен бюджет объектов карты.")
 				return
-			var file:=resolve(record.get("shapeName"))
-			if file.get_extension().to_lower()=="dae": props.append([file,record])
-			else: pack.report.warn("Часть окружения отсутствует или использует внешний формат.")
-		"DecalRoad","MeshRoad":
-			var nodes=record.get("nodes")
-			if not nodes is Array or nodes.size()<2: return
-			node_count+=nodes.size()
-			if node_count+props.size()>mini(250000,pack.job.budget/2048):
-				pack.report.fail("Недостаточно памяти для объектов уровня.")
+			var file:=resolve(record.get("shapeName"),source.get_base_dir())
+			if file.get_extension().to_lower()=="cdae" or (not file and str(record.get("shapeName","")).get_extension().to_lower()=="cdae"):
+				file=resolve(str(record.get("shapeName","")).get_basename()+".dae",source.get_base_dir())
+			if file.get_extension().to_lower()=="dae":
+				var scale=record.get("scale",[1,1,1])
+				if not Pack.vector_ok(scale):
+					skipped_object("Некорректный масштаб TSStatic")
+					return
+				var s:=Vector3(scale[0],scale[2],scale[1])
+				var at:=pose*Transform3D(rotation(record.get("rotationMatrix")).scaled_local(s),xyz(pos))
+				if not at.is_finite() or absf(at.basis.determinant())<.000001 or at.basis.get_scale().abs().length()>500:
+					skipped_object("Некорректный transform TSStatic")
+					return
+				record["_modrive_pose"]=at
+				props.append([file,record])
+			elif record.get("shapeName") is String and resolve(record.shapeName+".link",source.get_base_dir()):
+				skipped_object("Внешний .link · TSStatic")
+			else: skipped_object("Нет локального DAE · TSStatic")
+		"prefab":
+			if str(record.get("loadMode","Automatic")).to_lower()=="manual": return
+			var file:=resolve(record.get("filename"),source.get_base_dir())
+			if not file or file.get_extension().to_lower()!="json" or enabled(record.get("useGlobalTranslation",false)):
+				skipped_object("Prefab без поддерживаемого JSON")
 				return
-			var points:=PackedVector3Array()
-			var widths:=PackedFloat32Array()
-			var depths:=PackedFloat32Array()
-			var ups:=PackedVector3Array()
-			for n in nodes:
-				if not n is Array or n.size()<4 or not Pack.vector_ok(n.slice(0,3)): return
-				var width:=positive(n[3],0,512)
-				if not width: return
-				points.append(xyz(n))
-				widths.append(width)
-				depths.append(positive(n[4],.25,512) if n.size()>=5 else .25)
-				var up:=xyz(n.slice(5,8)) if n.size()>=8 and Pack.vector_ok(n.slice(5,8)) else Vector3.UP
-				ups.append(up.normalized() if up.length_squared()>.01 else Vector3.UP)
-			roads.append({"points":points,"ups":ups,"depths":depths,"repeat":positive(record.get("textureLength"),10,10000),"widths":widths,"solid":record["class"]=="MeshRoad",
-				"mat":str(record.get("topMaterial",record.get("material",record.get("Material","")))).left(160)})
+			if prefab_stack.has(file) or prefab_stack.size()>=16:
+				skipped_object("Зацикленная/глубокая ссылка Prefab")
+				return
+			var scale=record.get("scale",[1,1,1])
+			if not Pack.vector_ok(scale): return
+			var s:=Vector3(scale[0],scale[2],scale[1])
+			if s.abs().length()>500 or absf(s.x*s.y*s.z)<.000001: return
+			var at:=pose*Transform3D(rotation(record.get("rotationMatrix")).scaled_local(s),xyz(pos))
+			if not at.is_finite() or at.basis.get_scale().abs().length()>500: return
+			prefab_stack[file]=true
+			index_scene(file,at)
+			prefab_stack.erase(file)
+		"decalroad","meshroad":
+			index_road(record,clazz=="meshroad",pose)
+		_:
+			# Report classes that affect the visible/drivable world; gameplay-only
+			# waypoints/triggers are intentionally not run or interpreted.
+			if clazz in ["forest","groundcover","waterblock","waterplane","river","pointlight","spotlight","prefabv2","beamngvehicle"]:
+				skipped_object("Неподдерживаемый класс · "+clazz)
+
+func index_road(record:Dictionary,solid:bool,pose:Transform3D) -> void:
+	var nodes=record.get("nodes")
+	if not nodes is Array or nodes.size()<2:
+		skipped_object("Некорректные узлы дороги")
+		return
+	if node_count+nodes.size()+props.size()>mini(2000000,pack.job.budget/256):
+		pack.report.fail("Недостаточно памяти для объектов уровня.")
+		return
+	var points:=PackedVector3Array()
+	var widths:=PackedFloat32Array()
+	var depths:=PackedFloat32Array()
+	var ups:=PackedVector3Array()
+	var scale:=pose.basis.get_scale().abs()
+	var road_scale:=scale.x
+	if not scale.is_equal_approx(Vector3.ONE*road_scale):
+		skipped_object("Дорога внутри неравномерно масштабированного Prefab")
+		return
+	for n in nodes:
+		if not n is Array or n.size()<4 or not vector_ok(n.slice(0,3)):
+			skipped_object("Некорректные узлы дороги")
+			return
+		var width:=positive(n[3],0,512)*road_scale
+		if not width or width>512:
+			skipped_object("Некорректная ширина дороги")
+			return
+		var point:=pose*xyz(n)
+		var depth:=(positive(n[4],.25,512) if solid and n.size()>=5 else .25)*road_scale
+		var up:=xyz(n.slice(5,8)) if solid and n.size()>=8 and Pack.vector_ok(n.slice(5,8)) else Vector3.UP
+		up=pose.basis*up
+		up=up.normalized() if up.length_squared()>.01 else Vector3.UP
+		if not points.is_empty() and (points[-1].distance_squared_to(point)<.0001 or (not solid and points[-1].slide(Vector3.UP).distance_squared_to(point.slide(Vector3.UP))<.0001)):
+			# Repeated positions are not a span. Preserve the final width/normal.
+			points[-1]=point
+			widths[-1]=width
+			depths[-1]=depth
+			ups[-1]=up
+			continue
+		points.append(point)
+		widths.append(width)
+		depths.append(depth)
+		ups.append(up)
+	if points.size()<2:
+		skipped_object("Дорога без длины")
+		return
+	var mat:=str(record.get("topMaterial",record.get("material",record.get("Material","")))).left(160)
+	var subdiv=record.get("widthSubdivisions",0)
+	var priority=record.get("renderPriority",0)
+	var bias=record.get("decalBias",0)
+	node_count+=nodes.size()
+	roads.append({"points":points,"ups":ups,"depths":depths,"repeat":positive(record.get("textureLength"),10,10000),"widths":widths,"solid":solid,
+		"mat":mat,"side_mat":str(record.get("sideMaterial",mat)).left(160),"bottom_mat":str(record.get("bottomMaterial",mat)).left(160),
+		"subdivisions":clampi(int(subdiv),0,16) if (subdiv is int or subdiv is float) and is_finite(subdiv) else 0,
+		"priority":clampi(int(priority),-64,64) if (priority is int or priority is float) and is_finite(priority) else 0,
+		"bias":clampf(float(bias),0,.1) if (bias is float or bias is int) and is_finite(bias) else 0.0,
+		"over_objects":enabled(record.get("overObjects",false)),"order":roads.size(),"break_angle":positive(record.get("breakAngle"),3,90)})
+
+func index_tree(initial,source:String,pose:Transform3D) -> void:
+	var todo:=[initial]
+	while todo:
+		if pack.report.error or pack.job.cancelled(): return
+		var rec=todo.pop_back()
+		records+=1
+		if records>mini(250000,pack.job.budget/512):
+			pack.report.fail("Превышен бюджет записей объектов уровня.")
+			return
+		if rec is Array:
+			if todo.size()+rec.size()>100000:
+				pack.report.fail("Слишком много объектов в группе уровня.")
+				return
+			for i in range(rec.size()-1,-1,-1): todo.append(rec[i])
+		elif rec is Dictionary:
+			if enabled(rec.get("hidden",false)): continue
+			index_object(rec,source,pose)
+			var children=rec.get("childs",rec.get("children",[]))
+			if children is Array:
+				if todo.size()+children.size()>100000:
+					pack.report.fail("Слишком много объектов в группе уровня.")
+					return
+				for i in range(children.size()-1,-1,-1): todo.append(children[i])
+
+func index_scene(file:String,pose:=Transform3D.IDENTITY) -> void:
+	var text:=read_text(file)
+	if not text or pack.report.error: return
+	var clean:=text.strip_edges()
+	var json:=JSON.new()
+	# Native modern files are NDJSON; old exports and some mods use a
+	# single object or nested arrays. Support them without reparsing children.
+	if (clean.begins_with("[") or file.get_file().to_lower()=="main.level.json" or clean.find("\n")<0) and json.parse(clean)==OK:
+		index_tree(json.data,file,pose)
+		return
+	var start:=0
+	var line_number:=0
+	while start<text.length():
+		if pack.job.cancelled() or pack.report.error: return
+		var end:=text.find("\n",start)
+		if end<0: end=text.length()
+		var line:=text.substr(start,end-start).strip_edges()
+		start=end+1
+		line_number+=1
+		if not line: continue
+		if json.parse(line)!=OK or not json.data is Dictionary:
+			if not skipped.has("Строки некорректного JSON"):
+				pack.report.warn("JSON · "+file.get_file()+":"+str(line_number)+" · "+json.get_error_message().left(100))
+			skipped_object("Строки некорректного JSON")
+			continue
+		index_tree(json.data,file,pose)
 
 func index_materials(file:String) -> void:
 	var doc:=parse(read_text(file))
 	for k in doc:
 		var rec=doc[k]
 		if not rec is Dictionary: continue
+		rec["_modrive_base"]=file.get_base_dir()
 		for field in ["internalName","name","mapTo"]:
-			if rec.get(field) is String and not materials.has(rec[field].to_lower()): materials[rec[field].to_lower()]=rec
+			if rec.get(field) is String: materials[rec[field].to_lower()]=rec
 		materials[k.to_lower()]=rec
 
-# Only read quoted image names from old material data. Never evaluate .cs.
+# Literal-only legacy parser. Never evaluate .cs.
 func legacy_roads(file:String) -> void:
-	var start:=RegEx.create_from_string("(?i)^\\s*(?:singleton|new)\\s+Material\\s*\\(\\s*([a-z0-9_-]+)\\s*\\)")
-	var value:=RegEx.create_from_string('(?i)^\\s*diffuseMap\\[0\\]\\s*=\\s*"([^"]+)"\\s*;')
-	var key:=""
-	for line in read_text(file).split("\n",false):
-		if line.length()>2048: continue
-		var m:=start.search(line)
-		if m: key=m.get_string(1).to_lower()
-		elif "}" in line: key=""
-		elif key:
-			var v:=value.search(line)
-			if v and not materials.has(key): materials[key]={"diffuseMap":v.get_string(1)}
+	materials.merge(legacy.read_level(pack,file),false)
 
 func read(source,dir:String,staging:bool) -> bool:
 	pack=source
 	folder=pack.choice.folder
 	info=parse(read_text(resolve("info.json")))
 	var first:=""
+	var old_materials:=[]
+	var terrains:=[]
 	var files:=[]
 	for name in pack.names:
 		var low:String=name.to_lower()
-		if not low.begins_with(folder): continue
-		if low.ends_with(".ter") and (not first or low.get_file()=="theterrain.ter"): first=name
-		if low.ends_with("items.level.json"): files.append(name)
-		if low.ends_with("/materials.cs"): legacy_roads(name)
+		if low.begins_with(folder):
+			if low.ends_with(".ter"):
+				terrains.append(name)
+				if low.get_file()=="theterrain.ter": first=name
+			if low.get_file()=="items.level.json": files.append(name)
+		# pack.names contains only the selected level and explicit shared assets.
+		if low.get_file()=="materials.cs": old_materials.append(name)
 		if low.ends_with("materials.json"): index_materials(name)
 		if pack.report.error or pack.job.cancelled(): return false
-	if not files and resolve("main.level.json"):
-		var todo:=[parse(read_text(resolve("main.level.json")))]
-		var visited:=0
-		while todo:
-			var rec=todo.pop_back()
-			visited+=1
-			if visited>100000 or pack.report.error or pack.job.cancelled(): return false
-			if not rec is Dictionary: continue
-			index_object(rec)
-			if rec.get("childs") is Array: todo.append_array(rec.childs)
-	for i in files.size():
-		pack.job.step("Объекты карты · %d / %d"%[i+1,files.size()],45+int(10*i/files.size()))
-		var text:=read_text(files[i])
-		if pack.report.error: return false
-		for line in text.split("\n",false):
-			if pack.job.cancelled() or pack.report.error: return false
-			index_object(parse(line))
-			if props.size()+node_count>mini(250000,pack.job.budget/2048):
-				return pack.report.fail("Слишком много объектов для доступной памяти.")
-	terrain_file=resolve(terrain.get("terrainFile"))
-	if not terrain_file: terrain_file=first
-	if not terrain_file:
-		return pack.report.fail("Карта BeamNG.drive · не найден поддерживаемый рельеф TER.")
+	for file in old_materials:
+		legacy_roads(file)
+		if pack.report.error or pack.job.cancelled(): return false
+	if not files:
+		var main:=resolve("main.level.json")
+		if main: index_scene(main)
+	else:
+		files.sort()
+		for i in files.size():
+			pack.job.step("Объекты карты · %d / %d"%[i+1,files.size()],45+int(10*i/files.size()))
+			index_scene(files[i])
+			if pack.report.error or pack.job.cancelled(): return false
+	if pack.report.error or pack.job.cancelled(): return false
+	for reason in skipped:
+		pack.report.warn("%s: %d"%[reason,skipped[reason]])
+	if terrain.get("terrainFile") is String and terrain.terrainFile:
+		terrain_file=resolve(terrain.terrainFile)
+		if not terrain_file:
+			return pack.report.fail("Карта BeamNG.drive · недоступен TerrainBlock: "+str(terrain.terrainFile).left(200))
+	elif first: terrain_file=first
+	elif terrains.size()==1: terrain_file=terrains[0]
+	else:
+		return pack.report.fail("Карта BeamNG.drive · не найден однозначный поддерживаемый рельеф TER.")
 	var size:int=pack.byte_size(terrain_file)
 	var final_path:String=dir.path_join(pack.manifest.id+".terrain")
 	cache=dir.path_join(".terrain-working") if staging else final_path
@@ -190,22 +358,30 @@ func read(source,dir:String,staging:bool) -> bool:
 	var meta:=parse(read_text(pack.lookup.get(terrain_file.to_lower().get_basename()+".terrain.json","")))
 	step=positive(terrain.get("squareSize",meta.get("squareSize")),1,1000)
 	height=positive(terrain.get("maxHeight",meta.get("maxHeight")),2048,50000)
-	offset=xyz(terrain.position) if terrain.has("position") else Vector3(side*step*.5,0,-side*step*.5)
+	if terrain.has("position"): offset=xyz(terrain.position)
+	else: offset=Vector3(side*step*.5,0,-side*step*.5)
 	if side*step>150000: return pack.report.fail("Размер уровня выходит за диапазон координат физики.")
+	if not rotation(terrain.get("rotationMatrix")).is_equal_approx(Basis.IDENTITY):
+		return pack.report.fail("Повернутый TerrainBlock не поддерживается без преобразования всей сетки.")
 	var table:=5+3*side*side
+	# v8's older layer texture map uses 4 extra bytes per sample; v9 does not.
 	if version==8 and size>=5+7*side*side+4: table+=4*side*side
+	if table+4>size: return pack.report.fail("Повреждена таблица материалов TER.")
 	f.seek(table)
 	var count:=f.get_32()
-	if count<=254:
+	if count<=255:
 		for i in count:
 			if f.get_position()>=size: break
 			var n:=f.get_8()
-			if f.get_position()+n>size: break
+			if not n or f.get_position()+n>size: break
 			layers.append(f.get_buffer(n).get_string_from_utf8())
-	if meta.get("materials") is Array and (not layers or layers.size()!=count):
-		layers.clear()
-		for value in meta.materials:
-			if value is String and layers.size()<254: layers.append(value)
+	if layers.size()!=count or not layers:
+		if meta.get("materials") is Array:
+			layers.clear()
+			for value in meta.materials:
+				if value is String and value and layers.size()<255: layers.append(value)
+			if layers: pack.report.warn("Имена слоёв TER восстановлены из .terrain.json.")
+		if layers.size()!=count: pack.report.warn("Неполная таблица материалов TER.")
 	if not layers: pack.report.warn("Имена слоёв TER не определены.")
 	pack.job.step("Рельеф %d × %d м"%[side*step,side*step],82)
 	return not pack.report.error
