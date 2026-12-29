@@ -1,5 +1,6 @@
 extends RefCounted
 ## Only declarative data. Never load a BeamNG script or resolve a filesystem URI.
+var vehicle:=preload("res://mods/beam_vehicle.gd").new()
 var pack
 var report
 var builder
@@ -57,6 +58,7 @@ func read(source, output) -> bool:
 	var tables:=[]
 	var surfaces:=[]
 	var preferred:=""
+	var info:={}
 	for path in pack.names:
 		var low:String=path.to_lower()
 		var base:=low.get_file()
@@ -65,8 +67,8 @@ func read(source, output) -> bool:
 		if low.ends_with(".pc"): configs.append(path)
 		if low.ends_with(".jbeam"): tables.append(path)
 		if base.ends_with("materials.json"): surfaces.append(path)
-		if base=="info.json" and not preferred:
-			var info:=parse(path)
+		if base=="info.json" and not preferred and not "/mod_info/" in ("/"+low):
+			info=parse(path)
 			var pc=info.get("default_pc",info.get("defaultConfig",""))
 			if pc is String and pc: preferred=pc.get_file().trim_suffix(".pc").to_lower()
 	if configs:
@@ -75,6 +77,9 @@ func read(source, output) -> bool:
 		for path in configs:
 			if path.get_file().get_basename().to_lower()==preferred: main=path
 		var conf:=parse(main)
+		var folder:=main.get_base_dir()
+		var spec_path:String=pack.lookup.get(folder.path_join("info_"+main.get_file().get_basename()+".json").to_lower(),"")
+		vehicle.configure(info,parse(spec_path) if spec_path else {},conf)
 		var chosen=conf.get("parts",conf)
 		if chosen is Dictionary:
 			parts=chosen
@@ -97,15 +102,18 @@ func read(source, output) -> bool:
 		for key in records:
 			found_parts[key]=true
 			var part=records[key]
-			if not part is Dictionary or not part.get("flexbodies") is Array: continue
+			if not part is Dictionary: continue
 			var slot=part.get("slotType","")
 			var include:bool=selected.has(key) or not parts.has(slot) or slot=="main"
+			if include: vehicle.cameras(part.get("camerasInternal"))
+			if not part.get("flexbodies") is Array: continue
 			for row in part.flexbodies:
 				if not row is Array or not row or not row[0] is String or row[0]=="mesh": continue
 				var name:String=row[0].to_lower()
 				declared[name]=true
 				if not include: continue
 				keep[name]=true
+				if row.size()==2: vehicle.remember_group(name,0,row[1])
 				if row.size()>2 and row.back() is Dictionary:
 					var op:Dictionary=row.back()
 					var pos:=axis(op.get("pos"),Vector3.ZERO)
@@ -116,7 +124,9 @@ func read(source, output) -> bool:
 						var placement:=Transform3D(Basis.from_euler(rot).scaled_local(scale),pos)
 						if placement in transforms[name]: continue
 						if transforms[name].size()>=64: return report.fail("Слишком много копий детали · "+name)
+						vehicle.remember_group(name,transforms[name].size(),row[1])
 						transforms[name].append(placement)
+	if vehicle.eye!=null: builder.doc.asset["extras"]={"modrive_eyes":vehicle.eye}
 	for id in selected:
 		if not found_parts.has(id): report.warn("Нет описания детали JBeam · "+str(id).left(96))
 	if tables and not declared: report.warn("Нет читаемых flexbodies. Использованы видимые сетки DAE.")
@@ -143,16 +153,20 @@ func accept(label:String) -> bool:
 		return false
 	return true
 
-func texture(ref:String, base:String) -> int:
+func resolve(ref:String, base:String) -> String:
 	var rel:=ref.uri_decode().to_lower().replace("\\","/").trim_prefix("/")
-	if not rel or ":" in rel or ".." in rel.split("/"): return -1
+	if not rel or ":" in rel or ".." in rel.split("/"): return ""
 	var file:String=pack.lookup.get(rel,pack.lookup.get(base.to_lower().path_join(rel),by_file.get(rel.get_file(),"")))
 	if not file and rel.ends_with(".png"):
 		var dds:=rel.get_basename()+".dds"
 		file=pack.lookup.get(dds,by_file.get(dds.get_file(),""))
 	if not file:
 		report.warn("Нет текстуры в архиве · "+ref.left(110))
-		return -1
+	return file
+
+func texture(ref:String, base:String) -> int:
+	var file:=resolve(ref,base)
+	if not file: return -1
 	if builder.textures.has(file): return builder.textures[file]
 	return builder.image(file,pack.bytes(file))
 
@@ -173,6 +187,7 @@ func material(label:String, source:Dictionary, base:String) -> Dictionary:
 	for pair in [["metallicFactor","metal"],["roughnessFactor","rough"]]:
 		var value=desc.get(pair[0])
 		if value is int or value is float: out[pair[1]]=clampf(value,0,1)
+	vehicle.apply_paint(desc,base,out,self)
 	for pair in [["baseColorMap","diffuse"],["diffuseMap","diffuse"],["normalMap","normal"]]:
 		var path=desc.get(pair[0])
 		if path is String and path and not out.has(pair[1]): out[pair[1]]=texture(path,base)

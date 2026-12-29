@@ -11,7 +11,9 @@ func decode(data: PackedByteArray, report, textures) -> Variant:
 	if doc.append_from_buffer(data,"",state) != OK:
 		report.fail("Не удалось прочитать геометрию GLB.")
 		return null
-	return [doc,state]
+	var extras=plan.doc.asset.get("extras")
+	var eye=extras.get("modrive_eyes") if extras is Dictionary else null
+	return [doc,state,eye]
 
 func convert(data: PackedByteArray, report, textures) -> Node3D:
 	return scene(decode(data,report,textures),report)
@@ -24,6 +26,9 @@ func scene(decoded,report) -> Node3D:
 		return null
 	# Keep geometry only. Imported cameras, physics, lights and animations never enter the tree.
 	var root := Node3D.new()
+	var eye=decoded[2]
+	if eye is Array and eye.size()==3 and eye.all(func(n): return (n is float or n is int) and is_finite(n) and absf(n)<=12):
+		root.set_meta("beam_eyes",Vector3(eye[0],eye[1],eye[2]))
 	copy_geometry(raw,Transform3D.IDENTITY,root, report)
 	raw.free()
 	if root.get_child_count() == 0: report.fail("В GLB нет статических 3D-моделей.")

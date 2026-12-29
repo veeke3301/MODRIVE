@@ -53,6 +53,8 @@ func check(path:String, folder:String, limit:int) -> bool:
 			if material and material.albedo_texture: textured+=1
 	print("reload OK, SHA-256 identical, extent=",car.get_meta("extent")," parts=",car.get_child(0).get_child_count(),
 			" triangles=",triangles," surfaces=",surfaces," albedo=",textured)
+	print("wheel centers=",car.get_meta("wheel_centers",{})," eyes=",car.get_meta("driver_position","none"),
+			" engine=",car.has_meta("engine_loop"))
 	var world:=Stage.new()
 	root.add_child(world)
 	world.setup(false,1)
@@ -67,4 +69,6 @@ func check(path:String, folder:String, limit:int) -> bool:
 	var ok:=triangles>0 and driver.is_on_floor() and driver.speed>3.0
 	print("drive ",path.get_file()," speed=",driver.speed," on_floor=",driver.is_on_floor())
 	world.free()
+	# The audio mixer releases playback references on its next mixing cycles.
+	await create_timer(0.2).timeout
 	return ok

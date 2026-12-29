@@ -191,12 +191,12 @@ func visit(n:Dictionary, pose:Transform3D) -> bool:
 func mesh(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary) -> bool:
 	# JBeam translations are already in metres, including on centimetre DAE exports.
 	var copies:Array=config.transforms.get(label.to_lower(),[])
-	if not copies: return mesh_copy(geo,label,pose,bindings)
+	if not copies: return mesh_copy(geo,config.vehicle.label(label,0,label),pose,bindings)
 	var axes:=Transform3D(basis.basis.orthonormalized(),Vector3.ZERO)
 	for i in copies.size():
 		var offset:Transform3D=copies[i]
 		var instance_name:=label if copies.size()==1 else label+"_"+str(i)
-		if not mesh_copy(geo,instance_name,axes*offset*axes.inverse()*pose,bindings): return false
+		if not mesh_copy(geo,config.vehicle.label(label,i,instance_name),axes*offset*axes.inverse()*pose,bindings): return false
 	return true
 
 func mesh_copy(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary) -> bool:

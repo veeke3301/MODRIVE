@@ -226,3 +226,32 @@ tri = tri.replace('polylist count="6"', 'triangles count="12"').replace('</polyl
 tri = tri[:tri.index("<vcount>")] + "<p>" + " ".join(
     f"{idx} {j%4}" for j,idx in enumerate(struct.unpack("<36H", car[-72:]))) + tri[tri.index("</p>"):]
 (OUT/"wheels.dae").write_text(tri)
+
+# A generated JBeam package with paint, two wheel placements and an engine event.
+def idle_wav():
+    raw = struct.pack('<4f', 0.0, -0.5, 0.5, 0.0)
+    return (b'RIFF'+struct.pack('<I', len(raw)+36)+b'WAVEfmt '+
+            struct.pack('<IHHIIHH',16,3,1,44100,176400,4,32)+b'data'+struct.pack('<I',len(raw))+raw)
+
+sample = 'art/sound/engine/mock/idle.wav'
+def mock_beam(rejected):
+    cam = '$=unsafe()' if rejected else '$=0.32 + ($dashCamX or 0)'
+    path = 'file:///engine.wav' if rejected else sample
+    return {
+        beam+'vehicle.dae': dae(['shell','axle'], .25, 1.4),
+        beam+'info.json': json.dumps({'default_pc':'family','paints':{
+            'Lake':{'baseColor':[.02,.08,.64,2],'metallic':.46,'roughness':.39}}}),
+        beam+'info_family.json':json.dumps({'defaultPaintName2':'Lake'}),
+        beam+'family.pc':json.dumps({'parts':{},'vars':{'$dashCamX':.04}}),
+        beam+'frame.jbeam':json.dumps({'frame':{'slotType':'main',
+            'flexbodies':[['shell',[]], ['axle',['wheel_FL'],[],{'pos':{'x':.8}}],
+                          ['axle',['wheel_FR'],[],{'pos':{'x':-.8}}]],
+            'camerasInternal':[['dash',cam,-.2,1.1]]}}),
+        beam+'body.materials.json':json.dumps({'base':{'mapTo':'paint','Stages':[
+            {'instanceDiffuse':True,'colorPaletteMap':'mask.dds','diffuseColor':[1,1,1,1]}]}}),
+        beam+'mask.dds':dds(),sample:idle_wav(),
+        'art/sound/blends/motor.sfxBlend2D.json':json.dumps({
+            'eventName':'event:>Engine>fixture','samples':[[[path,890]]]})}
+
+package('configured.zip',mock_beam(False))
+package('unavailable_optional.zip',mock_beam(True))

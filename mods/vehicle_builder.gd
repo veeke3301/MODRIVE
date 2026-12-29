@@ -51,9 +51,7 @@ static func base_dds(raw:PackedByteArray, dims:Vector2i) -> PackedByteArray:
 	base.encode_u32(108,0x1000)
 	return base
 
-func image(key:String, raw:PackedByteArray) -> int:
-	if textures.has(key): return textures[key]
-	textures[key]=-1
+func decode_image(key:String, raw:PackedByteArray, palette:=false) -> Image:
 	var dds:=raw.size()>=128 and raw.decode_u32(0)==0x20534444
 	var dims:=Textures.dimensions(raw)
 	if dds:
@@ -63,24 +61,46 @@ func image(key:String, raw:PackedByteArray) -> int:
 		if raw.decode_u32(84)==0x30315844 and (raw.size()<148 or raw.decode_u32(140)!=1): dims=Vector2i.ZERO
 	if dims.x<=0 or dims.y<=0 or dims.x>Textures.LIMIT or dims.y>Textures.LIMIT:
 		report.warn("Не читается 2D-текстура · "+key)
-		return -1
+		return null
+	if palette and maxi(dims.x,dims.y)>64: return null
 	if not image_limits.can_decode(dims) or doc.images.size()>=256:
 		report.warn("Исчерпан бюджет текстур · "+key)
-		return -1
+		return null
 	var pic:=Image.new()
 	var result:int
 	if dds:
 		var level:=base_dds(raw,dims)
 		if level.is_empty():
 			report.warn("Повреждён базовый слой DDS · "+key)
-			return -1
+			return null
 		result=pic.load_dds_from_buffer(level)
 		if result==OK and pic.is_compressed(): result=pic.decompress()
 	else:
 		result=pic.load_png_from_buffer(raw) if raw[0]==137 else pic.load_jpg_from_buffer(raw)
 	if result!=OK or pic.get_size()!=dims:
 		report.warn("Пропущена несовместимая текстура · "+key)
-		return -1
+		return null
+	return pic
+
+# Palette masks with a single RGB primary choose one vehicle paint.
+# Do not sample one pixel and silently recolor a multi-layer material.
+func solid_channel(key:String,raw:PackedByteArray) -> int:
+	var pic:=decode_image(key,raw,true)
+	if not pic: return -1
+	var first:=pic.get_pixel(0,0)
+	var index:=[Color.RED,Color.GREEN,Color.BLUE].find(first)
+	if index<0: return -1
+	for y in pic.get_height():
+		for x in pic.get_width():
+			if pic.get_pixel(x,y)!=first: return -1
+	return index
+
+func image(key:String, raw:PackedByteArray) -> int:
+	if textures.has(key): return textures[key]
+	textures[key]=-1
+	var pic:=decode_image(key,raw)
+	if not pic: return -1
+	var dds:=raw.size()>=128 and raw.decode_u32(0)==0x20534444
 	if dds:
 		pic.convert(Image.FORMAT_RGBA8)
 		raw=pic.save_png_to_buffer()

@@ -20,6 +20,7 @@ func run() -> void:
 	var dir := OS.get_cmdline_user_args()[0]
 	await test_import_pipeline(dir)
 	await test_native(dir)
+	await test_vehicle_config(dir)
 	var store := Store.new(dir.path_join("mods"))
 	for file in ["stride.glb","bad_ref.glb","wrong_scene.glb","broken.glb","url.glb","loop.glb","bad_id.zip","oversize.zip","bad_dep.zip","bad_manifest.zip","missing_model.zip","traversal.zip","invalid.zip","duplicate.zip","foreign.zip"]:
 		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,file+" should fail")
@@ -259,7 +260,7 @@ func test_native(dir:String) -> void:
 		print("Source ",file," ",id," ",info)
 		expect(not id.is_empty(),"install "+file+" "+info)
 		if not id: continue
-		var cache:=store.directory.path_join(id+".v2.glb")
+		var cache:=store.directory.path_join(id+"."+store.vehicle.REVISION+".glb")
 		expect(FileAccess.file_exists(cache) and FileAccess.get_sha256(store.path_of(store.catalog[id]))==FileAccess.get_sha256(dir.path_join(file)),"cache and original "+file)
 		if file=="corsa.zip": expect("BANK" in info and "ACD" in info,"diagnose unsupported resources")
 		store.scan()
@@ -299,3 +300,26 @@ func test_native(dir:String) -> void:
 		car=store.load_mod(id)
 		expect(car and FileAccess.file_exists(cache),"rebuild missing cache "+file)
 		if car: car.free()
+
+func test_vehicle_config(dir:String) -> void:
+	var folder:=dir.path_join("vehicle_config")
+	var store:=Store.new(folder)
+	for file in ["configured.zip","unavailable_optional.zip"]:
+		var id:=await store.install_async(dir.path_join(file),"car",self)
+		expect(id!="","import configuration "+file+" "+store.last_report.describe())
+		if not id: continue
+		store=Store.new(folder)
+		var car:=store.load_mod(id)
+		expect(car!=null,"reload configured car "+file)
+		if not car: continue
+		var hubs:Dictionary=car.get_meta("wheel_centers",{})
+		expect(hubs.size()==2 and is_equal_approx(hubs.fl.x,-.8) and is_equal_approx(hubs.fr.x,.8),"placement groups survive cache")
+		var mat=car.get_child(0).get_child(0).get_active_material(0)
+		expect(mat.albedo_color.b>mat.albedo_color.r and is_equal_approx(mat.metallic,.46) and is_equal_approx(mat.albedo_color.a,1),"green mask selects second paint, preserves alpha")
+		if file=="configured.zip":
+			expect(car.get_meta("driver_position",Vector3.ZERO).is_equal_approx(Vector3(-.36,1.1,-.2)),"literal dash camera with PC offset")
+			var sound=car.get_meta("engine_loop",false)
+			expect(sound and sound.loop_end==4 and sound.mix_rate==44100 and sound.data.decode_s16(2)<0 and sound.data.decode_s16(4)>0,"float WAV to PCM16")
+		else:
+			expect(not car.has_meta("driver_position") and not car.has_meta("engine_loop"),"no script evaluation and no external sound")
+		car.free()
