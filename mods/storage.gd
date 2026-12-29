@@ -1,6 +1,6 @@
 extends RefCounted
 ## Only the application-owned copy and its exact, per-ID derivatives.
-const VARIANTS:=[".v4.glb",".v4-max.glb",".v4.glb.tmp",".v4-max.glb.tmp",".v2.glb",".v3.glb",".v3-max.glb",".v3.glb.tmp",".v3-max.glb.tmp",".preview.png",".terrain"]
+const VARIANTS:=[".v5.glb",".v5-max.glb",".v5.glb.tmp",".v5-max.glb.tmp",".v4.glb",".v4-max.glb",".v4.glb.tmp",".v4-max.glb.tmp",".v2.glb",".v3.glb",".v3-max.glb",".v3.glb.tmp",".v3-max.glb.tmp",".preview.png",".terrain"]
 
 static func related(base:String,id:String) -> Array:
 	var paths:=[]

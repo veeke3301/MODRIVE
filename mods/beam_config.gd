@@ -96,10 +96,29 @@ func read(source, output) -> bool:
 		for key in records:
 			var rec=records[key]
 			if not rec is Dictionary: continue
-			var name=rec.get("mapTo",key)
+			var name=rec.get("mapTo",rec.get("name",key))
+			if not name is String or not name: name=key
 			var layers=rec.get("Stages",rec.get("stages",[]))
-			if name is String and layers is Array and layers and layers[0] is Dictionary:
-				paints[name.to_lower()]=[layers[0],path.get_base_dir(),rec.get("translucent",false)==true]
+			if not layers is Array: continue
+			var layer:Dictionary={}
+			for stage in layers:
+				if not stage is Dictionary or stage.is_empty(): continue
+				if layer:
+					report.warn("Многослойный материал · используется первый активный слой · "+name.left(80))
+					break
+				layer=stage.duplicate()
+			if layer.is_empty():
+				if layers: continue
+				layer=rec.duplicate()
+				# Older exports put layers in arrays on the material itself.
+				for prop in layer:
+					var v=layer[prop]
+					if not v is Array or v.is_empty(): continue
+					if v[0] is Array or prop not in ["baseColorFactor","baseColor","diffuseColor","emissiveFactor"]:
+						layer[prop]=v[0]
+			for prop in ["alphaTest","alphaRef","doubleSided","translucent","opacityFactor"]:
+				if layers and rec.has(prop): layer[prop]=rec[prop]
+			paints[name.to_lower()]=[layer,path.get_base_dir(),layer.get("translucent",false)==true]
 	for path in tables:
 		if pack.job.cancelled(): return false
 		var records:=parse(path)
@@ -158,21 +177,47 @@ func accept(label:String) -> bool:
 	return true
 
 func resolve(ref:String, base:String) -> String:
-	var rel:=ref.uri_decode().to_lower().replace("\\","/").trim_prefix("/")
-	if not rel or ":" in rel or ".." in rel.split("/"): return ""
-	var file:String=pack.lookup.get(rel,pack.lookup.get(base.to_lower().path_join(rel),by_file.get(rel.get_file(),"")))
-	if not file and rel.ends_with(".png"):
-		var dds:=rel.get_basename()+".dds"
-		file=pack.lookup.get(dds,by_file.get(dds.get_file(),""))
-	if not file:
-		report.warn("Нет текстуры в архиве · "+ref.left(110))
-	return file
+	var rel:=ref.strip_edges().uri_decode().to_lower().replace("\\","/").trim_prefix("/").trim_prefix("./")
+	if not rel or ":" in rel or ".." in rel.split("/") or rel.length()>1024:
+		report.warn("Недопустимый путь текстуры · "+ref.left(110))
+		return ""
+	var names:=[rel]
+	# BeamNG material files often name the source PNG even when the
+	# distributed archive only contains its compiled DDS (and vice versa).
+	var ext:=rel.get_extension()
+	if ext in ["png","dds"]:
+		names.append(rel.get_basename()+(".dds" if ext=="png" else ".png"))
+	elif ext in ["","color","normal","data"]:
+		names.append(rel+".dds")
+		names.append(rel+".png")
+	for name in names:
+		var file:String=pack.lookup.get(name,pack.lookup.get(base.to_lower().path_join(name),""))
+		if file: return file
+	for name in names:
+		var file:String=by_file.get(name.get_file(),"")
+		if file: return file
+	report.warn("Нет текстуры в архиве · "+ref.left(110))
+	return ""
 
-func texture(ref:String, base:String) -> int:
-	var file:=resolve(ref,base)
+func map_file(desc:Dictionary, keys:Array, base:String) -> String:
+	for key in keys:
+		var ref=desc.get(key)
+		if ref is String and ref:
+			var file:=resolve(ref,base)
+			if file: return file
+	return ""
+
+func texture(file:String) -> int:
 	if not file: return -1
 	if builder.textures.has(file): return builder.textures[file]
-	return builder.image(file,pack.bytes(file))
+	return builder.image(file,builder.texture_bytes(file))
+
+static func color_factor(color) -> Array:
+	var rgba:=[1.0,1.0,1.0,1.0]
+	if color is Array and color.size() in [3,4]:
+		for i in color.size():
+			if (color[i] is float or color[i] is int) and is_finite(color[i]): rgba[i]=clampf(color[i],0,1)
+	return rgba
 
 func material(label:String, source:Dictionary, base:String) -> Dictionary:
 	var out:={"name":label}
@@ -183,17 +228,37 @@ func material(label:String, source:Dictionary, base:String) -> Dictionary:
 		base=tuple[1]
 		out["alpha"]=tuple[2]
 		out["cut"]=desc.get("alphaTest",false)==true
-	var color=desc.get("baseColor",desc.get("diffuseColor",[]))
-	if color is Array and color.size() in [3,4]:
-		var rgba:=[1.0,1.0,1.0,1.0]
-		for i in color.size():
-			if color[i] is float or color[i] is int: rgba[i]=clampf(color[i],0,1)
-		out["color"]=rgba
+		if desc.get("doubleSided") is bool: out["doubleSided"]=desc.doubleSided
+		var threshold=desc.get("alphaRef")
+		if (threshold is int or threshold is float) and is_finite(threshold):
+			out["threshold"]=clampf(threshold/255.0,0,1)
+	# Beam PBR stores linear colour and opacity independently. Preserve
+	# both without inferring glass from a mesh name or tinting all windows.
+	var rgba:=color_factor(desc.get("baseColorFactor",desc.get("baseColor",desc.get("diffuseColor"))))
+	var opacity=desc.get("opacityFactor")
+	if (opacity is int or opacity is float) and is_finite(opacity):
+		rgba[3]*=clampf(opacity,0,1)
+	out["color"]=rgba
 	for pair in [["metallicFactor","metal"],["roughnessFactor","rough"]]:
 		var value=desc.get(pair[0])
-		if value is int or value is float: out[pair[1]]=clampf(value,0,1)
+		if (value is int or value is float) and is_finite(value): out[pair[1]]=clampf(value,0,1)
 	vehicle.apply_paint(desc,base,out,self)
-	for pair in [["baseColorMap","diffuse"],["diffuseMap","diffuse"],["normalMap","normal"]]:
-		var path=desc.get(pair[0])
-		if path is String and path and not out.has(pair[1]): out[pair[1]]=texture(path,base)
+	var diffuse:=map_file(desc,["baseColorMap","colorMap","diffuseMap"],base)
+	var opacity_map:=map_file(desc,["opacityMap"],base)
+	if opacity_map:
+		out["diffuse"]=builder.combine_maps(diffuse,opacity_map,true)
+		if out.diffuse>=0 and not out.get("cut",false): out["alpha"]=true
+	if diffuse and out.get("diffuse",-1)<0: out["diffuse"]=texture(diffuse)
+	for pair in [["normalMap","normal"],["ambientOcclusionMap","ao"],["emissiveMap","emission"]]:
+		var file:=map_file(desc,[pair[0]],base)
+		if file: out[pair[1]]=texture(file)
+	var rough:=map_file(desc,["roughnessMap"],base)
+	var metal:=map_file(desc,["metallicMap"],base)
+	if rough or metal:
+		out["packed"]=builder.combine_maps(rough,metal)
+		if out.packed>=0:
+			if rough and not out.has("rough"): out["rough"]=1.0
+			if metal and not out.has("metal"): out["metal"]=1.0
+	if desc.get("emissiveFactor") is Array or out.get("emission",-1)>=0:
+		out["glow"]=color_factor(desc.get("emissiveFactor")).slice(0,3)
 	return out

@@ -3,7 +3,7 @@ const Builder = preload("res://mods/vehicle_builder.gd")
 const Kn5 = preload("res://mods/kn5_reader.gd")
 const Dae = preload("res://mods/dae_reader.gd")
 const Beam = preload("res://mods/beam_config.gd")
-const REVISION := "v4"
+const REVISION := "v5"
 
 func cache_path(directory:String, pack) -> String:
 	# Native models use only data inside their immutable source. The generated
