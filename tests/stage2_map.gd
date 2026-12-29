@@ -96,6 +96,30 @@ func test_root_paths() -> void:
 		pack.choice.erase("root_level")
 		expect(not level.resolve("/levels/test/TheTerrain.ter"),"root mapping requires a recognized level")
 
+func test_placement_limits() -> void:
+	var pack:=FakePack.new()
+	var level:=Level.new()
+	level.pack=pack
+	level.folder=pack.choice.folder
+	pack.put(level.folder+"sign.dae","")
+	var entry:={"class":"TSStatic","shapeName":"sign.dae"}
+	pack.job.limits.objects=1
+	level.index_object(entry)
+	level.index_object({"class":"TSStatic","shapeName":"unavailable.dae"})
+	expect(level.props.size()==1 and not pack.report.error,"unavailable TSStatic does not consume placement limit")
+	level.index_object(entry)
+	expect(level.props.size()==1 and pack.report.error.contains("предел 1"),"diagnostic cap for retained TSStatic")
+	pack.report=Report.new()
+	pack.job.budget=2048
+	pack.job.limits.objects=1000000
+	level.index_object(entry)
+	expect(level.props.size()==1 and pack.report.error.contains("памяти"),"diagnostic TSStatic cap cannot bypass memory")
+	pack.report=Report.new()
+	pack.job.budget=512*1048576
+	level.records=250000
+	level.index_tree(entry,"",Transform3D.IDENTITY)
+	expect(level.props.size()==2 and not pack.report.error,"more than 250000 scene records under diagnostic budget")
+
 func test_scene_stream() -> void:
 	var dir:=ProjectSettings.globalize_path("user://stage2-lines-"+str(Time.get_ticks_usec()))
 	DirAccess.make_dir_recursive_absolute(dir)
@@ -264,6 +288,7 @@ func run() -> void:
 	if args: await probe(args[0])
 	else:
 		test_root_paths()
+		test_placement_limits()
 		test_scene_stream()
 		test_geometry(data())
 		test_prop_reports()

@@ -109,6 +109,21 @@ static func enabled(value) -> bool:
 func skipped_object(reason:String) -> void:
 	skipped[reason]=int(skipped.get(reason,0))+1
 
+func object_limit() -> int:
+	# User diagnostics may loosen the count. Per-record RAM checks stay in
+	# effect regardless of the override, including on restored packages.
+	var requested:=int(pack.job.limits.get("objects",0))
+	return mini(requested,1000000) if requested>0 else 200000
+
+func reserve_prop() -> bool:
+	var count:=props.size()
+	var limit:=object_limit()
+	if count>=limit:
+		return pack.report.fail("Объекты TSStatic · нужно не менее %d, предел %d."%[count+1,limit])
+	if count>=pack.job.budget/2048 or (count%4096==0 and not pack.job.headroom(8*1048576)):
+		return pack.report.fail("Недостаточно памяти для объектов TSStatic · размещено %d."%count)
+	return true
+
 func index_object(record:Dictionary,source:="",pose:=Transform3D.IDENTITY) -> void:
 	if enabled(record.get("hidden",false)): return
 	var clazz:String=str(record.get("class","")).to_lower()
@@ -136,9 +151,6 @@ func index_object(record:Dictionary,source:="",pose:=Transform3D.IDENTITY) -> vo
 					record["rotationMatrix"]=[rot.x.x,rot.x.y,rot.x.z,rot.y.x,rot.y.y,rot.y.z,rot.z.x,rot.z.y,rot.z.z]
 				spawns.append(record)
 		"tsstatic":
-			if props.size()>=mini(200000,pack.job.budget/2048):
-				pack.report.fail("Превышен бюджет объектов карты.")
-				return
 			var file:=resolve(record.get("shapeName"),source.get_base_dir())
 			if file.get_extension().to_lower()=="cdae" or (not file and str(record.get("shapeName","")).get_extension().to_lower()=="cdae"):
 				file=resolve(str(record.get("shapeName","")).get_basename()+".dae",source.get_base_dir())
@@ -152,6 +164,7 @@ func index_object(record:Dictionary,source:="",pose:=Transform3D.IDENTITY) -> vo
 				if not at.is_finite() or absf(at.basis.determinant())<.000001 or at.basis.get_scale().abs().length()>500:
 					skipped_object("Некорректный transform TSStatic")
 					return
+				if not reserve_prop(): return
 				# Retain only placement data, never the source JSON or its child tree.
 				props.append([file,{"_modrive_pose":at,"position":pos,
 					"collisionType":str(record.get("collisionType","Collision Mesh")).left(64),
@@ -243,12 +256,13 @@ func index_road(record:Dictionary,solid:bool,pose:Transform3D) -> void:
 
 func index_tree(initial,source:String,pose:Transform3D) -> void:
 	var todo:=[initial]
+	var limit:=mini(maxi(250000,object_limit()),pack.job.budget/512)
 	while todo:
 		if pack.report.error or pack.job.cancelled(): return
 		var rec=todo.pop_back()
 		records+=1
-		if records>mini(250000,pack.job.budget/512):
-			pack.report.fail("Превышен бюджет записей объектов уровня.")
+		if records>limit:
+			pack.report.fail("Записи объектов уровня · нужно не менее %d, предел %d с учётом памяти."%[records,limit])
 			return
 		if rec is Array:
 			if todo.size()+rec.size()>100000:
