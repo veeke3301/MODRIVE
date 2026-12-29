@@ -18,7 +18,7 @@ static func numeric(value,fallback:float) -> float:
 static func alpha_threshold(value) -> float:
 	# Torque alphaRef integers use [0,255]; current exports also use fractions.
 	var n:=numeric(value,0.5)
-	return clampf(n/255.0 if n>1.0 else n,0,1)
+	return clampf(n/255.0 if n>=1.0 else n,0,1)
 
 static func rgba(value) -> Array:
 	var result:=[1.0,1.0,1.0,1.0]

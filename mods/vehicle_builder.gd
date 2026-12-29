@@ -88,6 +88,12 @@ func combine_maps(first:String, second:String, opacity:=false) -> int:
 	var b:=a if second==first else map_image(second)
 	if second and not b: return -1
 	if not a and not b: return -1
+	# A reused RGBA base map already carries opacity in its alpha channel.
+	# Multiplying it by red would erase dark pixels on glass and decals.
+	if opacity and a==b and a.detect_alpha()!=Image.ALPHA_NONE:
+		if not textures.has(first): store_image(first,a.save_png_to_buffer())
+		textures[key]=textures.get(first,-1)
+		return textures[key]
 	var size:=a.get_size() if a else b.get_size()
 	if b: size=size.max(b.get_size())
 	var count:=size.x*size.y
@@ -156,10 +162,13 @@ func material(m:Dictionary) -> int:
 	if m.get("ao",-1)>=0: out["occlusionTexture"]={"index":m.ao}
 	if m.get("emission",-1)>=0: out["emissiveTexture"]={"index":m.emission}
 	if m.has("glow"): out["emissiveFactor"]=m.glow
-	if m.get("cut",false):
+	# GLB stores one alpha mode. BLEND preserves partial coverage when
+	# Beam enables both translucency and a low alpha test on window panes.
+	if m.get("alpha",false): out["alphaMode"]="BLEND"
+	elif m.get("cut",false):
 		out["alphaMode"]="MASK"
 		out["alphaCutoff"]=m.get("threshold",0.5)
-	elif m.get("alpha",false) or pbr.baseColorFactor[3]<1: out["alphaMode"]="BLEND"
+	elif pbr.baseColorFactor[3]<1: out["alphaMode"]="BLEND"
 	materials[key]=doc.materials.size()
 	doc.materials.append(out)
 	return materials[key]

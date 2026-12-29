@@ -56,12 +56,16 @@ func _init() -> void:
 			"roughnessMap":"art/rough.data.png","metallicMap":"art/metal.png",
 			"ambientOcclusionMap":"art/ao.png","opacityMap":"art/opacity.png",
 			"emissiveFactor":[.12,.1,.05],"emissiveMap":"art/lit.png"}]},
+		"shared":{"translucent":true,"alphaTest":true,"alphaRef":1,"Stages":[{"baseColorMap":"panel.png","opacityMap":"panel.png"}]},
+		"low":{"alphaTest":true,"alphaRef":1},
 		"cutout":{"alphaTest":true,"alphaRef":51,"Stages":[{"opacityMap":"art/opacity.png"}]},
 		"flat":{"baseColorFactor":[[.4,.2,.6,1]],"roughnessMap":["art/rough.data"],"opacityFactor":[.8]},
 		"missing":{"Stages":[{"baseColorMap":"missing.png","diffuseMap":"art/coating.color.png"}]}}
 	put(z,"main.materials.json",JSON.stringify(spec).to_utf8_buffer())
 	var info:={"defaultPaintName1":"Standard","paints":{"Standard":{"baseColor":[.4,.25,.1,1],"roughness":.74,"metallic":.15}}}
 	put(z,"info.json",JSON.stringify(info).to_utf8_buffer())
+	put(z,"materials.cs",'singleton Material(pane) { diffuseMap[0]="panel.png"; translucent="1"; alphaTest="1"; alphaRef="0"; };'.to_utf8_buffer())
+	put(z,"panel.png",png(Color8(0,12,95,44)))
 	put(z,"paint.png",png(Color.RED))
 	put(z,"model.dae","<COLLADA/>".to_utf8_buffer())
 	put(z,"art/coating.color.png",png(Color8(12,40,52,128),8))
@@ -101,6 +105,12 @@ func _init() -> void:
 	var cut:Dictionary=writer.doc.materials[writer.material(beam.material("cutout",{},""))]
 	expect(cut.alphaMode=="MASK" and is_equal_approx(cut.alphaCutoff,.2),"material alpha test threshold")
 	expect(pixel(writer,cut.pbrMetallicRoughness.baseColorTexture.index).a8==128,"standalone mask")
+	var pane:Dictionary=writer.doc.materials[writer.material(beam.material("pane",{},""))]
+	expect(pane.alphaMode=="BLEND" and pixel(writer,pane.pbrMetallicRoughness.baseColorTexture.index).a8==44,"legacy translucent + zero alphaRef keeps partial pane coverage")
+	var shared:Dictionary=writer.doc.materials[writer.material(beam.material("shared",{},""))]
+	expect(shared.alphaMode=="BLEND" and pixel(writer,shared.pbrMetallicRoughness.baseColorTexture.index).a8==44,"shared RGBA base and opacity map preserves original alpha")
+	var low:Dictionary=writer.doc.materials[writer.material(beam.material("low",{},""))]
+	expect(low.alphaMode=="MASK" and is_equal_approx(low.alphaCutoff,1.0/255),"alphaRef 1 is a byte threshold")
 	var flat:=beam.material("flat",{},"")
 	expect(flat.color[0]==.4 and flat.color[3]==.8 and pixel(writer,flat.packed).b8==255,"older array properties and scalar metal")
 	var missing:=beam.material("missing",{},"")
