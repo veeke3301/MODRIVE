@@ -1,5 +1,6 @@
 extends Node
 ## A review owns the temporary copies until install, cancel or exit.
+const Download=preload("res://mods/map_download.gd")
 const Thumb=preload("res://app/thumbnail.gd")
 const Storage=preload("res://mods/storage.gd")
 const Placement=preload("res://mods/placement.gd")
@@ -130,7 +131,7 @@ func _process(_delta:float) -> void:
 		previewing=false
 		return
 
-func inspect_files(paths:PackedStringArray) -> void:
+func inspect_files(paths:PackedStringArray,download:Download=null) -> void:
 	if app.busy or paths.is_empty(): return
 	start_queue(Array(paths))
 	await stop_preview()
@@ -142,7 +143,7 @@ func inspect_files(paths:PackedStringArray) -> void:
 	var seen:={}
 	while app.import_queue:
 		var path:String=app.import_queue.pop_front()
-		var items:Array=await store.inspect(path,get_tree())
+		var items:Array=await store.inspect(path,get_tree(),download)
 		if not items:
 			failed+=1
 			app.add_result(path,"")
@@ -366,6 +367,10 @@ func handle(action:String) -> bool:
 		"run_one": drive([focused])
 		"run_solo": drive([focused],true)
 		"solo": drive([value],true)
+		"download":
+			if ui.screen=="import":
+				replacement=""
+				inspect_files(["Bussage Open.zip"],Download.new(store.maximum))
 		"options": ui.show_screen("options")
 		"maximum":
 			store.maximum=not store.maximum

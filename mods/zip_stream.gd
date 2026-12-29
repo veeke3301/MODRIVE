@@ -8,6 +8,8 @@ var names:Array[String] = []
 var path := ""
 var job
 var report
+const BLOCKED := ["apk","apks","xapk","aab","dex","exe","msi","com","scr","dll","so","dylib","pck","gdextension","bat","cmd","ps1","vbs","jar"]
+const SCRIPTS := ["lua","luac","js","mjs","gd","gdc","py","sh"]
 var expanded_total := 0
 var streamed_total:=0
 var stream_budget:=0
@@ -84,6 +86,12 @@ func open(file:String, src:FileAccess, task, diagnostics, file_limit:=MAX_FILES)
 		if raw.size()!=n or raw!=name.to_utf8_buffer() or not safe_name(name) or seen.has(key):
 			return report.fail("Небезопасный путь, кодировка или дубликат в ZIP · "+name.left(100))
 		seen[key]=true
+		var extension:=key.get_extension()
+		if not name.ends_with("/"):
+			if extension in BLOCKED:
+				return report.fail("В архиве найден исполняемый файл или пакет · "+name.left(100))
+			if extension in SCRIPTS:
+				report.warn("Скрипты мода не загружаются и не выполняются.")
 		var vals := [h.decode_u32(24),h.decode_u32(20),h.decode_u32(42)]
 		if U32 in vals and not extend_sizes(src.get_buffer(extra_len),vals):
 			return report.fail("Некорректные размеры ZIP64 · "+name)
@@ -160,7 +168,7 @@ static func extend_sizes(extra:PackedByteArray, values:Array) -> bool:
 
 func read(name:String, cap:int, sink:FileAccess=null, digest:HashingContext=null) -> PackedByteArray:
 	var empty := PackedByteArray()
-	if not entries.has(name): return empty
+	if not entries.has(name) or name.get_extension().to_lower() in SCRIPTS: return empty
 	var entry:Dictionary=entries[name]
 	# A stream can consume lots of input with very little output. Charge
 	# the larger value before reading, even if the decoder later fails.

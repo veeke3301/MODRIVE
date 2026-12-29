@@ -360,9 +360,9 @@ func inspect_file(source:String,bundle:Bundle) -> Array:
 	bundle.task.step("Каталог готов",100)
 	return found
 
-func inspect(source:String,tree:SceneTree) -> Array:
+func inspect(source:String,tree:SceneTree,download:Job=null) -> Array:
 	if job: return []
-	job=Job.new(maximum)
+	job=download if download else Job.new(maximum)
 	last_report=Report.new()
 	worker=Thread.new()
 	var result:=[]

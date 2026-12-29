@@ -32,6 +32,22 @@ func run() -> void:
 		quit(1)
 		return
 	store=Store.new(dir)
+	var car:Node3D
+	if args.size()>1:
+		var vehicles:=await store.inspect(args[1],self)
+		var choices:=vehicles.filter(func(c):return c.kind=="car")
+		var vehicle_id:=""
+		if choices: vehicle_id=await store.install_choice(choices[0],self,"",true)
+		print("vehicle=",vehicle_id," ",store.last_report.describe())
+		store.shutdown()
+		store=Store.new(dir)
+		if vehicle_id and store.catalog.has(vehicle_id) and FileAccess.get_sha256(store.path_of(store.catalog[vehicle_id]))==choices[0].sha:
+			car=store.load_mod(vehicle_id)
+		if not car:
+			print("FAIL vehicle install or reload ",store.last_report.describe())
+			quit(1)
+			return
+		print("vehicle reload=",store.catalog[vehicle_id].name," ",store.last_report.describe())
 	if not store.catalog.has(id) or FileAccess.get_sha256(store.path_of(store.catalog[id]))!=selected.sha:
 		print("FAIL catalog or stored package")
 		quit(1)
@@ -48,8 +64,9 @@ func run() -> void:
 	var pose:Transform3D=map.get_meta("spawn")
 	var driver:=Driver.new()
 	scene.add_child(driver)
-	var car:=Coupe.new()
-	car.construct()
+	if not car:
+		car=Coupe.new()
+		car.construct()
 	driver.setup(car,scene.camera,pose)
 	map.follow(driver)
 	driver.fall_limit=map.get_meta("floor_limit")

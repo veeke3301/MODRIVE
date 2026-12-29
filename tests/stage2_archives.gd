@@ -117,6 +117,18 @@ func test_limits() -> void:
 		expect(not has_review(store) and FileAccess.file_exists(only),"interrupted review cleanup")
 	store.shutdown()
 
+func test_unsafe() -> void:
+	var store:=Store.new(work.path_join("unsafe"))
+	for ext in ["APK","exe","Dll","pck","dex"]:
+		var files:={"car.glb":fixture("car.glb")}
+		files["extra/file."+ext]=PackedByteArray([1])
+		var path:=make_zip("unsafe-"+ext,files)
+		expect(not await store.inspect(path,self) and "исполняемый" in store.last_report.error and not has_review(store),"block "+ext)
+	var scripts:=make_zip("scripts",{"car.glb":fixture("car.glb"),"scripts/vehicle.lua":PackedByteArray([1])})
+	var cards:=await store.inspect(scripts,self)
+	expect(cards.size()==1 and "Скрипты" in store.last_report.describe(),"data-only import with script warning")
+	store.shutdown()
+
 func test_rollback() -> void:
 	var store:=Store.new(work.path_join("rollback"))
 	var original:=fixtures.path_join("seat.zip")
@@ -146,6 +158,33 @@ func test_rollback() -> void:
 	expect(not FileAccess.file_exists(orphan) and reopened.catalog.has(id),"recover after interruption")
 	reopened.shutdown()
 
+class Response:
+	var chunks:=[]
+	func get_response_body_length(): return -1
+	func get_status(): return HTTPClient.STATUS_BODY if chunks else HTTPClient.STATUS_CONNECTED
+	func poll(): return OK
+	func read_response_body_chunk(): return chunks.pop_front()
+
+func test_download() -> void:
+	var download=preload("res://mods/map_download.gd").new()
+	var target:=work.path_join(".download-test")
+	var cdn:="https://release-assets.githubusercontent.com/asset?key=1"
+	expect(download.redirect(["location: "+cdn])==cdn,"trusted release redirect")
+	for bad in ["http://release-assets.githubusercontent.com/file","https://release-assets.githubusercontent.com.example.org/file","file:///tmp/test","https://example.org"]:
+		expect(not download.redirect(["Location: "+bad]),"reject unrelated redirect")
+	expect(not download.copy("https://example.org",target,Store.Report.new()),"no arbitrary URLs")
+	var asset:={"bytes":4,"sha":"test".sha256_text()}
+	for body in ["test","tes","test!","fail"]:
+		var response:=Response.new()
+		response.chunks=[body.left(2).to_utf8_buffer(),body.substr(2).to_utf8_buffer()]
+		var diag:=Store.Report.new()
+		var job=preload("res://mods/map_download.gd").new()
+		var ok:bool=job.receive(response,target,asset,DirAccess.open(work),diag)
+		expect(ok==(body=="test") and (job.fingerprint==asset.sha if ok else not diag.error.is_empty() and not job.fingerprint),"check download length and SHA "+body)
+		DirAccess.remove_absolute(target)
+	download.cancel()
+	expect(not download.copy("Bussage Open.zip",target,Store.Report.new()) and not FileAccess.file_exists(target),"cancel before network")
+
 func _init() -> void: call_deferred("run")
 
 func run() -> void:
@@ -155,5 +194,7 @@ func run() -> void:
 	await test_install()
 	await test_limits()
 	await test_rollback()
+	await test_unsafe()
+	test_download()
 	print(checks," checks, ",failures," failures")
 	quit(1 if failures else 0)
