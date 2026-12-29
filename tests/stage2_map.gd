@@ -77,6 +77,46 @@ func data() -> Dictionary:
 	expect(roads.index(terrain),"build bounded road index")
 	return {"level":level,"terrain":terrain,"roads":roads}
 
+func test_scene_stream() -> void:
+	var dir:=ProjectSettings.globalize_path("user://stage2-lines-"+str(Time.get_ticks_usec()))
+	DirAccess.make_dir_recursive_absolute(dir)
+	var path:=dir.path_join("level.zip")
+	var scene:="levels/stream/main/items.level.json"
+	var prefab:="levels/stream/main/demo.prefab.json"
+	var header:='\ufeff{"class":"SpawnSphere","name":"'
+	# The first byte of Я is the last byte in a block.
+	var payload:=header+"a".repeat(Level.SCENE_CHUNK-header.to_utf8_buffer().size()-1)+'Я"}\r\n'
+	payload+='{"class":"Prefab","filename":"demo.prefab.json","position":[4,0,0]}\n'
+	payload+='{"class":"SpawnSphere","name":"last"}'
+	var group:={"class":"SimGroup","children":[{"class":"TSStatic","shapeName":"sign.dae","position":[1,2,3]}]}
+	var files:={scene:payload,prefab:JSON.stringify(group,"  "),"levels/stream/main/sign.dae":"test",
+		"levels/stream/long.json":"x".repeat(524289)}
+	var writer:=ZIPPacker.new()
+	writer.open(path)
+	for name in files:
+		writer.start_file(name)
+		writer.write_file(files[name].to_utf8_buffer())
+		writer.close_file()
+	writer.close()
+	var pack:=Store.Pack.new()
+	var report:=Report.new()
+	var job:=Job.new()
+	job.budget=8*1048576
+	if not pack.open(path,"map",report,"",job):
+		expect(false,"open scene stream fixture "+report.describe())
+		return
+	var level:=Level.new()
+	level.pack=pack
+	level.folder=pack.choice.folder
+	level.index_scene(scene)
+	expect(not report.error and pack.zip.streamed_total>=payload.to_utf8_buffer().size() and level.spawns.size()==2 and level.spawns[0].name.ends_with("Я") and level.spawns[1].name=="last","stream UTF-8 across chunks, BOM, CRLF and unterminated final line")
+	expect(level.props.size()==1 and level.props[0][1]._modrive_pose.origin==Vector3(-5,3,2),"formatted prefab nested inside streamed items")
+	expect(DirAccess.get_files_at(dir).size()==1,"release checked scene scratch file on success")
+	level.index_scene("levels/stream/long.json")
+	expect(report.error.contains("запись JSON") and DirAccess.get_files_at(dir).size()==1,"bound individual records and release scratch on failure")
+	DirAccess.remove_absolute(path)
+	DirAccess.remove_absolute(dir)
+
 func test_geometry(d:Dictionary) -> void:
 	var terrain=d.terrain
 	var roads=d.roads
@@ -175,6 +215,7 @@ func run() -> void:
 	var args:=OS.get_cmdline_user_args()
 	if args: await probe(args[0])
 	else:
+		test_scene_stream()
 		test_geometry(data())
 		test_prop_reports()
 	print("STAGE2_MAP ",checks," checks, ",failures," failures")

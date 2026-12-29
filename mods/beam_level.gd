@@ -1,5 +1,7 @@
 extends RefCounted
 ## Pure scene data. No TorqueScript, prefab scripts, remote assets or host paths.
+const ModelFile=preload("res://mods/model_file.gd")
+const SCENE_CHUNK:=256*1024
 const Pack=preload("res://mods/package_reader.gd")
 const AXES:=Basis(Vector3.LEFT,Vector3.BACK,Vector3.UP)
 var pack
@@ -70,13 +72,14 @@ func parse(text:String) -> Dictionary:
 	if json.parse(text)!=OK or not json.data is Dictionary: return {}
 	return json.data
 
-func read_text(name:String) -> String:
-	if not name: return ""
-	var size:int=pack.byte_size(name)
+func reserve_metadata(name:String,size:int) -> bool:
 	metadata_bytes+=size
 	if metadata_bytes>mini(pack.job.budget/2,134217728):
-		pack.report.fail("Недостаточно памяти для описания уровня · "+name)
-		return ""
+		return pack.report.fail("Недостаточно памяти для описания уровня · "+name)
+	return true
+
+func read_text(name:String) -> String:
+	if not name or not reserve_metadata(name,pack.byte_size(name)): return ""
 	return pack.bytes(name).get_string_from_utf8().trim_prefix("\ufeff")
 
 static func vector_ok(v) -> bool:
@@ -136,8 +139,10 @@ func index_object(record:Dictionary,source:="",pose:=Transform3D.IDENTITY) -> vo
 				if not at.is_finite() or absf(at.basis.determinant())<.000001 or at.basis.get_scale().abs().length()>500:
 					skipped_object("Некорректный transform TSStatic")
 					return
-				record["_modrive_pose"]=at
-				props.append([file,record])
+				# Retain only placement data, never the source JSON or its child tree.
+				props.append([file,{"_modrive_pose":at,"position":pos,
+					"collisionType":str(record.get("collisionType","Collision Mesh")).left(64),
+					"isRenderEnabled":enabled(record.get("isRenderEnabled",true))}])
 			elif record.get("shapeName") is String and resolve(record.shapeName+".link",source.get_base_dir()):
 				skipped_object("Внешний .link · TSStatic")
 			else: skipped_object("Нет локального DAE · TSStatic")
@@ -248,31 +253,66 @@ func index_tree(initial,source:String,pose:Transform3D) -> void:
 				for i in range(children.size()-1,-1,-1): todo.append(children[i])
 
 func index_scene(file:String,pose:=Transform3D.IDENTITY) -> void:
-	var text:=read_text(file)
-	if not text or pack.report.error: return
-	var clean:=text.strip_edges()
-	var json:=JSON.new()
-	# Native modern files are NDJSON; old exports and some mods use a
-	# single object or nested arrays. Support them without reparsing children.
-	if (clean.begins_with("[") or file.get_file().to_lower()=="main.level.json" or clean.find("\n")<0) and json.parse(clean)==OK:
-		index_tree(json.data,file,pose)
+	var size:int=pack.byte_size(file)
+	if not size or not reserve_metadata(file,size): return
+	if size<=SCENE_CHUNK:
+		index_lines(file,pose,size)
 		return
-	var start:=0
+	# CRC is checked before any record enters the scene. Each nested prefab
+	# owns a separate scratch file under the private package directory.
+	var source:=ModelFile.new()
+	if source.open(pack,file): index_lines(file,pose,size,source)
+	source.close()
+
+func index_lines(file:String,pose:Transform3D,size:int,source:ModelFile=null) -> void:
 	var line_number:=0
-	while start<text.length():
+	var offset:=0
+	var pending:=PackedByteArray()
+	var first:=true
+	var limit:=mini(8*1048576,pack.job.budget/16)
+	var json:=JSON.new()
+	while offset<size:
 		if pack.job.cancelled() or pack.report.error: return
-		var end:=text.find("\n",start)
-		if end<0: end=text.length()
-		var line:=text.substr(start,end-start).strip_edges()
-		start=end+1
-		line_number+=1
-		if not line: continue
-		if json.parse(line)!=OK or not json.data is Dictionary:
-			if not skipped.has("Строки некорректного JSON"):
-				pack.report.warn("JSON · "+file.get_file()+":"+str(line_number)+" · "+json.get_error_message().left(100))
-			skipped_object("Строки некорректного JSON")
-			continue
-		index_tree(json.data,file,pose)
+		var end:=mini(offset+SCENE_CHUNK,size)
+		var block:PackedByteArray=source.slice(offset,end) if source else pack.bytes(file)
+		if pack.report.error or not block: return
+		offset=end
+		var start:=0
+		while start<block.size():
+			if pack.job.cancelled() or pack.report.error: return
+			var stop:=block.find(10,start)
+			var last:=stop<0
+			if last: stop=block.size()
+			if pending.size()+stop-start>limit:
+				pack.report.fail("Слишком большая запись JSON · "+file.get_file()+":"+str(line_number+1))
+				return
+			# Join bytes before decoding so a UTF-8 code point may span chunks.
+			pending.append_array(block.slice(start,stop))
+			start=stop+1
+			if last and offset<size: break
+			line_number+=1
+			var line:=pending.get_string_from_utf8().strip_edges()
+			pending=PackedByteArray()
+			if line_number==1: line=line.trim_prefix("\ufeff").strip_edges()
+			if not line: continue
+			# Native items are NDJSON. Legacy scenes and prefabs can be a
+			# single formatted group or array, bounded as one JSON document.
+			if first and (line.begins_with("[") or (line.begins_with("{") and (line.ends_with("{") or line.ends_with(",") or line.ends_with("[")))):
+				if size>limit:
+					pack.report.fail("Слишком большой цельный документ JSON · "+file.get_file())
+					return
+				var raw:PackedByteArray=source.slice(0,size) if source else block
+				if pack.report.error: return
+				if json.parse(raw.get_string_from_utf8().trim_prefix("\ufeff"))==OK:
+					index_tree(json.data,file,pose)
+					return
+			first=false
+			if json.parse(line)!=OK or not json.data is Dictionary:
+				if not skipped.has("Строки некорректного JSON"):
+					pack.report.warn("JSON · "+file.get_file()+":"+str(line_number)+" · "+json.get_error_message().left(100))
+				skipped_object("Строки некорректного JSON")
+				continue
+			index_tree(json.data,file,pose)
 
 func index_materials(file:String) -> void:
 	var doc:=parse(read_text(file))
