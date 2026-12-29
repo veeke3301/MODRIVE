@@ -125,6 +125,7 @@ func test_beam(base:String) -> void:
 	var jbeam:="""{
  // Missing commas and literal decimals
  "frame":{"slotType":"main" "slots":[["type","default","description"] ["body","standard","Body"] ["option","addon","Optional"]]
+ "powertrain":[["differential",,{"diffType":["open","locked"],, "gearRatio":4.1}]]
  "flexbodies":[["mesh","[group]"] ["mixed",[]] ["mixed",["wheel_FR"],{"pos":{"x":+.8}}]]
  "camerasInternal":[["dash", .3, -.2, 1.2]]}
  "standard":{"slotType":"body" "flexbodies":[["standard_mesh",[]]]}
@@ -142,6 +143,9 @@ func test_beam(base:String) -> void:
 	expect(beam.keep.has("standard_mesh") and not beam.keep.has("alt_mesh") and not beam.keep.has("option_mesh"),"slot defaults plus explicit empty PC slot")
 	expect(beam.transforms.get("mixed",[]).size()==2,"preserve mixed default and transformed mesh instances")
 	expect(beam.vehicle.eye!=null and is_equal_approx(beam.vehicle.eye[0],-.3),"literal camera")
+	var recovered:=beam.parse("vehicles/sample/parts.jbeam")
+	var row:Array=recovered.get("frame",{}).get("powertrain",[[]])[0]
+	expect(row.size()==3 and row[1]==null and row[2].gearRatio==4.1,"ignore duplicate property delimiter but retain empty table cell")
 	expect(not "Не удалось разобрать" in diag.describe(),"no false JBeam parse diagnostics")
 	DirAccess.remove_absolute(path)
 

@@ -53,8 +53,11 @@ func parse(file:String) -> Dictionary:
 		if token.begins_with("//") or token.begins_with("/*"):
 			tokens.append(" "+"\n".repeat(token.count("\n")))
 			continue
-		if token=="," and stack and stack[-1]=="[" and previous in ["[",","]:
-			tokens.append("null")
+		if token=="," and stack:
+			# Some exporters leave an empty property between commas. A
+			# missing cell in an array still occupies its original column.
+			if stack[-1]=="{" and previous==",": continue
+			if stack[-1]=="[" and previous in ["[",","]: tokens.append("null")
 		if previous and previous not in ["[","{",":",","] and token not in ["]","}",":",","]:
 			tokens.append(",")
 		if token in ["[","{"]:
@@ -126,15 +129,17 @@ func read(source, output) -> bool:
 		info=parse(info_candidates[0])
 		var pc=info.get("default_pc",info.get("defaultConfig",""))
 		if pc is String and pc: preferred=pc.get_file().get_basename().to_lower()
+	var conf:={}
+	var spec:={}
 	if configs:
 		configs.sort()
 		var main:String=configs[0]
 		for path in configs:
 			if path.get_file().get_basename().to_lower()==preferred: main=path
-		var conf:=parse(main)
+		conf=parse(main)
 		var folder:=main.get_base_dir()
 		var spec_path:String=pack.lookup.get(folder.path_join("info_"+main.get_file().get_basename()+".json").to_lower(),"")
-		vehicle.configure(info,parse(spec_path) if spec_path else {},conf)
+		if spec_path: spec=parse(spec_path)
 		var chosen=conf.get("parts",conf)
 		if chosen is Dictionary:
 			for slot in chosen:
@@ -143,6 +148,8 @@ func read(source, output) -> bool:
 				parts[slot]=chosen[slot]
 				if chosen[slot] and chosen[slot].to_lower()!="none": selected[chosen[slot]]=true
 		if configs.size()>1: report.warn("Комплектация · "+main.get_file())
+	# Single-configuration exports may only supply paints in info.json.
+	vehicle.configure(info,spec,conf)
 	for path in surfaces:
 		if pack.job.cancelled(): return false
 		var records:=parse(path)

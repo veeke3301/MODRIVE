@@ -49,6 +49,7 @@ func _init() -> void:
 		quit(1)
 		return
 	var spec:={
+		"body":{"Stages":[{"instanceDiffuse":true,"colorPaletteMap":"paint.png","diffuseColor":[1,1,1,1]}]},
 		"neutral":{"mapTo":"visor","translucent":true,"doubleSided":false,"Stages":[{},{
 			"baseColorFactor":[.05,.1,.25,.5],"opacityFactor":.4,"metallicFactor":.6,
 			"baseColorMap":"./art/coating.color.dds","normalMap":"ART/shape.normal.png",
@@ -59,6 +60,9 @@ func _init() -> void:
 		"flat":{"baseColorFactor":[[.4,.2,.6,1]],"roughnessMap":["art/rough.data"],"opacityFactor":[.8]},
 		"missing":{"Stages":[{"baseColorMap":"missing.png","diffuseMap":"art/coating.color.png"}]}}
 	put(z,"main.materials.json",JSON.stringify(spec).to_utf8_buffer())
+	var info:={"defaultPaintName1":"Standard","paints":{"Standard":{"baseColor":[.4,.25,.1,1],"roughness":.74,"metallic":.15}}}
+	put(z,"info.json",JSON.stringify(info).to_utf8_buffer())
+	put(z,"paint.png",png(Color.RED))
 	put(z,"model.dae","<COLLADA/>".to_utf8_buffer())
 	put(z,"art/coating.color.png",png(Color8(12,40,52,128),8))
 	put(z,"art/shape.normal.dds",dds(true))
@@ -77,6 +81,8 @@ func _init() -> void:
 		return
 	var writer:=Builder.new(pack)
 	expect(beam.read(pack,writer),"parse material records")
+	var body:Dictionary=writer.doc.materials[writer.material(beam.material("body",{},""))].pbrMetallicRoughness
+	expect(body.baseColorFactor==[.4,.25,.1,1.0] and body.roughnessFactor==.74 and body.metallicFactor==.15,"apply info.json paint when the vehicle has no PC")
 	var entry:=beam.material("Visor",{},"")
 	var mat:Dictionary=writer.doc.materials[writer.material(entry)]
 	var pbr:Dictionary=mat.pbrMetallicRoughness
