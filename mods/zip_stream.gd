@@ -57,6 +57,10 @@ func open(file:String, src:FileAccess, task, diagnostics, file_limit:=MAX_FILES)
 		return report.fail("Превышен общий лимит записей вложенных ZIP.")
 	if count<1 or count>MAX_FILES or size<46*count or size>32*1048576 or offset<0 or offset!=limit-size:
 		return report.fail("Повреждён или слишком велик каталог ZIP (до 32 768 записей).")
+	# Reserve room for per-file dictionaries, ranges and two UTF-32 keys
+	# (original and normalized). Extra fields/comments are never retained.
+	var index_bytes := count*2048+mini(size-count*46,count*768)*8
+	if not job.headroom(index_bytes): return report.fail("Недостаточно свободной ОЗУ для каталога ZIP.")
 	src.seek(offset)
 	var seen := {}
 	var regions := []
@@ -96,13 +100,22 @@ func open(file:String, src:FileAccess, task, diagnostics, file_limit:=MAX_FILES)
 		if start>offset-packed: return report.fail("Неполный файл ZIP · "+name)
 		# Bit 3 permits placeholders until the data descriptor. Otherwise
 		# 0xffffffff refers to a ZIP64 field, never an unchecked wildcard.
-		if not (flags&8):
-			var sizes := [local.decode_u32(22),local.decode_u32(18)]
+		var sizes := [local.decode_u32(22),local.decode_u32(18)]
+		var stop := start+packed
+		if flags&8:
+			# A writer may have reserved ZIP64 locally even for a small file.
+			var wide := U32 in sizes or h.decode_u32(20)==U32 or h.decode_u32(24)==U32
+			src.seek(stop)
+			var descriptor := src.get_buffer(mini(offset-stop,24 if wide else 16))
+			var length_dd := descriptor_size(descriptor,wide,h.decode_u32(16),packed,expanded)
+			if not length_dd: return report.fail("Нет дескриптора ZIP или не совпадают CRC и размеры · "+name)
+			stop+=length_dd
+		else:
 			if U32 in sizes and not extend_sizes(src.get_buffer(local.decode_u16(28)),sizes):
 				return report.fail("Повреждены размеры локального заголовка ZIP64 · "+name)
 			if local.decode_u32(14)!=h.decode_u32(16) or sizes[0]!=expanded or sizes[1]!=packed:
 				return report.fail("Разные размеры или CRC в ZIP · "+name)
-		regions.append([pos,start+packed])
+		regions.append([pos,stop])
 		entries[name]={"start":start,"bytes":packed,"size":expanded,"method":method,"crc":h.decode_u32(16)}
 		names.append(name)
 		src.seek(next)
@@ -113,6 +126,20 @@ func open(file:String, src:FileAccess, task, diagnostics, file_limit:=MAX_FILES)
 		if region[0]<last: return report.fail("Записи ZIP пересекаются.")
 		last=region[1]
 	return true
+
+static func descriptor_size(data:PackedByteArray,wide:bool,crc:int,packed:int,expanded:int) -> int:
+	# The optional signature can itself be the CRC. Compare the entire
+	# record in either layout before counting it as part of this entry.
+	var size := 20 if wide else 12
+	for pos in [0,4]:
+		if data.size()<pos+size: return 0
+		if pos and data.decode_u32(0)!=0x08074b50: return 0
+		if data.decode_u32(pos)!=crc: continue
+		if wide:
+			if data.decode_u64(pos+4)!=packed or data.decode_u64(pos+12)!=expanded: continue
+		elif data.decode_u32(pos+4)!=packed or data.decode_u32(pos+8)!=expanded: continue
+		return pos+size
+	return 0
 
 static func extend_sizes(extra:PackedByteArray, values:Array) -> bool:
 	var p := 0
@@ -135,6 +162,9 @@ func read(name:String, cap:int, sink:FileAccess=null, digest:HashingContext=null
 	var empty := PackedByteArray()
 	if not entries.has(name): return empty
 	var entry:Dictionary=entries[name]
+	# A stream can consume lots of input with very little output. Charge
+	# the larger value before reading, even if the decoder later fails.
+	var work := maxi(entry.bytes,entry.size)
 	# A uniform texture may be extremely compressible. Bound actual output, not
 	# ratios. The consumer, the per-file allowance and the session all have limits.
 	if sink:
@@ -142,13 +172,13 @@ func read(name:String, cap:int, sink:FileAccess=null, digest:HashingContext=null
 		# by free space and bound the work of compressed data separately.
 		var dir:=DirAccess.open(sink.get_path().get_base_dir())
 		var allowance:=maxi(job.budget*4,mini(entry.bytes,16*1024*1048576)*8)
-		if entry.size>cap or entry.size>allowance or entry.size>stream_budget-streamed_total or entry.bytes>stream_budget:
+		if entry.size>cap or entry.size>allowance or work>stream_budget-streamed_total:
 			report.fail("Превышен бюджет потоковой распаковки · "+name)
 			return empty
 		if not dir or not job.fits_disk(dir.get_space_left(),entry.size):
 			report.fail("Не хватает места для распаковки · "+name)
 			return empty
-		streamed_total+=entry.size
+		streamed_total+=work
 	else:
 		var ceiling:=mini(cap,job.budget)
 		if entry.size>ceiling:
@@ -157,10 +187,10 @@ func read(name:String, cap:int, sink:FileAccess=null, digest:HashingContext=null
 		if entry.size>8388608 and not job.headroom(entry.size*2):
 			report.fail("Недостаточно свободной ОЗУ · "+name)
 			return empty
-		if entry.bytes>job.budget*2 or entry.size>job.budget*4-expanded_total:
+		if entry.bytes>job.budget*2 or work>job.budget*4-expanded_total:
 			report.fail("Суммарный объём извлекаемых ресурсов превышает бюджет · "+name)
 			return empty
-		expanded_total+=entry.size
+		expanded_total+=work
 	var f := FileAccess.open(path,FileAccess.READ)
 	if not f:
 		report.fail("Архив недоступен.")
