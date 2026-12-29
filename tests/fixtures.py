@@ -270,3 +270,32 @@ package('ac_manyskins.zip',{k:v for k,v in {**layout,vehicle+'skins/blue/paint.p
                            if 'Default' not in k})
 package('ac_external.zip',{vehicle+'main.kn5':kn5().replace(b'paint.png',b'other.png',1),
                            vehicle+'texture/paint.png':png(32)})
+
+# Static GLB variants sharing geometry, including parent-only part names.
+def topology(mode, indices=None):
+    nodes=[dict(name='WHEEL_LF', children=[1]),dict(name='piece',mesh=0)]
+    primitive=dict(attributes={'POSITION':0}, mode=mode, material=0)
+    if indices is not None:
+        primitive['indices']=1
+    model=glb(.5,1.25,2, nodes=nodes,meshes=[dict(primitives=[primitive])])
+    end=struct.unpack_from('<I',model,12)[0]+20
+    hdr=json.loads(model[20:end])
+    binary=model[end+8:]
+    if indices is not None:
+        hdr['accessors'][1]['count']=len(indices)
+        binary=binary[:96]+struct.pack('<%dH'%len(indices),*indices)+binary[96+2*len(indices):]
+    j=json.dumps(hdr).encode()
+    j+=bytes([32])*(-len(j)%4)
+    return (struct.pack('<4sIII4s',b'glTF',2,28+len(j)+len(binary),len(j),b'JSON')+j
+            +struct.pack('<I4s',len(binary),b'BIN\0')+binary)
+
+(OUT/'strip.glb').write_bytes(topology(5,[0,1,2,3,3,4,4,5,6,7]))
+(OUT/'fan.glb').write_bytes(topology(6))
+(OUT/'bad_index.glb').write_bytes(topology(4,[0,1,8]))
+(OUT/'bad_strip.glb').write_bytes(topology(5,[0,1,2,65535]))
+(OUT/'bad_fan.glb').write_bytes(topology(6,[1,1,2,1]))
+(OUT/'groups.glb').write_bytes(glb(.4,.6,.7, nodes=[
+    dict(name='body',children=[1,3]), dict(name='WHEEL_RF',children=[2]),
+    dict(name='hub',mesh=0,translation=[.5,0,-1]),
+    dict(name='Cockpit',children=[4]),dict(name='seat',mesh=0,translation=[0,0,1])]))
+(OUT/'explicit_triangles.glb').write_bytes(topology(4,[0,1,2]))

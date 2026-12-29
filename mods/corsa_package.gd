@@ -96,7 +96,7 @@ func eyes(pack):
 	for i in 3:
 		xyz[i]=xyz[i].strip_edges()
 		if not xyz[i].is_valid_float() or not is_finite(xyz[i].to_float()) or absf(xyz[i].to_float())>12: return null
-	return Vector3(xyz[0].to_float(),xyz[1].to_float(),-xyz[2].to_float())
+	return Vector3(-xyz[0].to_float(),xyz[1].to_float(),-xyz[2].to_float())
 
 func texture(pack,key:String,embedded:bool) -> String:
 	var name:=relative(key)

@@ -22,6 +22,7 @@ func run() -> void:
 	await test_native(dir)
 	await test_vehicle_config(dir)
 	test_corsa(dir)
+	test_topology(dir)
 	var store := Store.new(dir.path_join("mods"))
 	for file in ["stride.glb","bad_ref.glb","wrong_scene.glb","broken.glb","url.glb","loop.glb","bad_id.zip","oversize.zip","bad_dep.zip","bad_manifest.zip","missing_model.zip","traversal.zip","invalid.zip","duplicate.zip","foreign.zip"]:
 		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,file+" should fail")
@@ -271,7 +272,7 @@ func test_native(dir:String) -> void:
 		var pieces:=car.get_child(0)
 		var mat=pieces.get_child(0).get_active_material(0)
 		if file=="corsa.zip":
-			expect(car.get_meta("driver_position",Vector3.ZERO).is_equal_approx(Vector3(-.34,1.1,-.18)),"open INI driver eyes")
+			expect(car.get_meta("driver_position",Vector3.ZERO).is_equal_approx(Vector3(.34,1.1,-.18)),"open INI driver eyes")
 		if file=="beam.zip":
 			expect(pieces.get_child_count()==2 and pieces.has_node("body_a") and not pieces.has_node("body_b"),"JBeam slot and PC choice")
 			expect(is_equal_approx(mat.metallic,0.2) and mat.albedo_texture and mat.albedo_texture.get_width()==16,"DDS baseColorMap and JSON")
@@ -343,6 +344,34 @@ func test_corsa(dir:String) -> void:
 		expect(m.albedo_texture and m.albedo_texture.get_width()==cases[file],"AC texture priority "+file)
 		if file=="ac_skin.zip":
 			expect(store.catalog[id].name=="Workshop Touring" and "Окраска" in info,"car metadata and skin")
-			expect(car.get_meta("driver_position",Vector3.ZERO).is_equal_approx(Vector3(-.25,1.08,.05)),"INI remains relative to car, not LOD")
+			expect(car.get_meta("driver_position",Vector3.ZERO).is_equal_approx(Vector3(.25,1.08,.05)),"INI remains relative to car, not LOD")
 		if file=="ac_manyskins.zip": expect("Несколько вариантов" in info,"warn on ambiguous skin")
 		car.free()
+
+func test_topology(dir:String) -> void:
+	var store:=Store.new(dir.path_join("topology"))
+	for file in ["bad_index.glb","bad_strip.glb","bad_fan.glb"]:
+		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,"reject invalid indices "+file)
+	var cases:={"strip.glb":12,"fan.glb":18,"groups.glb":36,"explicit_triangles.glb":3}
+	for file in cases:
+		var path:=dir.path_join(file)
+		var id:=store.install(path,"car")
+		expect(id!="","import GLB "+file+" "+store.last_report.describe())
+		if not id: continue
+		var car:=store.load_mod(id)
+		expect(car and car.get_child(0).get_child(0).mesh.surface_get_array_index_len(0)==cases[file],"triangle count "+file)
+		if not car: continue
+		var hubs:Dictionary=car.get_meta("wheel_centers",{})
+		if file=="groups.glb": expect(hubs.has("fr") and car.has_meta("integrated_cabin"),"preserve semantic parents")
+		else: expect(hubs.has("fl"),"left front wheel "+file)
+		expect(FileAccess.get_sha256(store.path_of(store.catalog[id]))==FileAccess.get_sha256(path),"retain topology source "+file)
+		car.free()
+	var loader=preload("res://mods/car_loader.gd")
+	expect(loader.wheel_id("WHEEL_LF_Hub")=="fl" and loader.wheel_id("WHEEL_LR_Mesh")=="rl","KN5 left wheels")
+	expect(loader.wheel_id("WHEEL_RF_Hub")=="fr" and loader.wheel_id("WHEEL_RR_Mesh")=="rr","KN5 right wheels")
+	expect(loader.wheel_id("wheel_front")=="" and loader.wheel_id("steeringWheel")=="","ignore ambiguous wheel labels")
+	var decoder=store.assets.decoders.glb
+	var report:=Store.Report.new()
+	var plan:={}
+	var ok:bool=decoder.preflight(FileAccess.get_file_as_bytes(dir.path_join("strip.glb")),report,Store.Textures.new(),plan)
+	expect(ok and plan.extra.to_int32_array()==PackedInt32Array([0,1,2,2,1,3,4,5,6,6,5,7]),"strip winding survives repeated vertices")

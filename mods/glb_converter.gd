@@ -1,4 +1,5 @@
 extends RefCounted
+const CarParts=preload("res://mods/car_loader.gd")
 const MAX_ELEMENTS := 12000000
 
 func decode(data: PackedByteArray, report, textures) -> Variant:
@@ -37,7 +38,10 @@ func scene(decoded,report) -> Node3D:
 		return null
 	return root
 
-func copy_geometry(node:Node, parent:Transform3D, root:Node3D, report) -> void:
+func copy_geometry(node:Node, parent:Transform3D, root:Node3D, report, wheel:="", cockpit:=false) -> void:
+	var part:=CarParts.wheel_id(node.name)
+	if part: wheel=part
+	cockpit=cockpit or CarParts.cabin(node.name)
 	var pose := parent
 	if node is Node3D: pose = pose * node.transform
 	if node is MeshInstance3D and node.mesh:
@@ -45,13 +49,15 @@ func copy_geometry(node:Node, parent:Transform3D, root:Node3D, report) -> void:
 		m.mesh = node.mesh
 		m.name = node.name
 		m.transform = pose
+		if wheel: m.set_meta("wheel_group",wheel)
+		if cockpit: m.set_meta("cabin_group",true)
 		var b := pose*m.get_aabb()
 		if not b.is_finite() or b.size.length() > 50000 or b.position.length() > 50000:
 			report.fail("Размеры GLB вне допустимого диапазона.")
 			m.free()
 			return
 		root.add_child(m)
-	for child in node.get_children(): copy_geometry(child,pose,root,report)
+	for child in node.get_children(): copy_geometry(child,pose,root,report,wheel,cockpit)
 
 static func index_ok(n, count:int) -> bool:
 	return (n is int or n is float) and n >= 0 and n < count and int(n) == n
@@ -76,10 +82,11 @@ static func fits_mesh(part:Dictionary,j:Dictionary) -> bool:
 	if vertex.type!="VEC3": return false
 	for key in attrs:
 		if not index_ok(attrs[key],list.size()) or list[int(attrs[key])].count!=vertex.count: return false
-	if not part.has("indices"): return int(vertex.count)%3==0
+	var plain:bool=part.get("mode",4)==4
+	if not part.has("indices"): return not plain or int(vertex.count)%3==0
 	if not index_ok(part.indices,list.size()): return false
 	var indices:Dictionary=list[int(part.indices)]
-	return indices.type=="SCALAR" and int(indices.componentType) in [5121,5123,5125] and int(indices.count)%3==0
+	return indices.type=="SCALAR" and int(indices.componentType) in [5121,5123,5125] and (not plain or int(indices.count)%3==0)
 
 # Freeze optional motion in a private GLB header. Keep mesh transforms and
 # original vertex/index data. No animation players or joints reach the scene.
@@ -245,7 +252,7 @@ func preflight(data: PackedByteArray, report, textures, plan:Dictionary) -> bool
 	for mesh in j.get("meshes",[]):
 		if not mesh.get("primitives") is Array: return report.fail("В GLB нет сетки.")
 		for part in mesh.primitives:
-			if not part is Dictionary or part.get("mode",4)!=4 or part.has("extensions"):
+			if not part is Dictionary or not index_ok(part.get("mode",4),7) or part.get("mode",4)<4 or part.has("extensions"):
 				return report.fail("Нужна треугольная сетка без сжатия Draco.")
 			if not fits_mesh(part,j): return report.fail("Повреждены атрибуты или индексы GLB.")
 			if not part.has("material"): report.warn("Для поверхностей без материала применён нейтральный PBR.")
@@ -254,5 +261,10 @@ func preflight(data: PackedByteArray, report, textures, plan:Dictionary) -> bool
 	plan["bin_size"]=data.size()-end-8
 	if plan.bin_size%4: return report.fail("Некорректное выравнивание BIN.")
 	if not plan_images(j,spans,data,textures,report,plan): return false
+	var triangles:=preload("res://mods/glb_triangles.gd").new(plan,textures.job,report,MAX_ELEMENTS-total)
+	for mesh in j.get("meshes",[]):
+		for part in mesh.primitives:
+			if not triangles.process(part,j,spans,data): return false
+	plan.extra=triangles.extra
 	plan["rewrite"]=static_geometry(j,report) or not plan.extra.is_empty()
 	return true

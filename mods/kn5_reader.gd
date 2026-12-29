@@ -81,7 +81,8 @@ func read(source, output) -> bool:
 		materials.append(m)
 	if bad or not materials: return report.fail("Не удалось прочитать материалы KN5 · "+file)
 	pack.job.step("KN5 · детали и текстуры",60)
-	var frame:=Transform3D(Basis.FLIP_Z,Vector3.ZERO)
+	# KN5 +X points left and +Z forward. Keep both sides and DRIVEREYES aligned.
+	var frame:=Transform3D(Basis.FLIP_X*Basis.FLIP_Z,Vector3.ZERO)
 	if not node(frame,true,0) or bad:
 		return report.fail("Нарушена структура KN5 около байта %d · %s" % [at,file])
 	if at<data.size(): report.warn("Дополнительные данные после дерева KN5 пропущены.")
