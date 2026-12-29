@@ -2,7 +2,8 @@ name: Android ARM64
 on:
   push:
     branches: [main]
-    paths: [VERSION, "tools/**", ".github/workflows/android.yml"]
+    # Changes to the ADB tests exercise the pinned release in retest.yml.
+    paths: [VERSION, "tools/android.sh", "tools/install_ci.sh", "tools/test.sh"]
   workflow_dispatch:
 
 permissions:

@@ -4,7 +4,7 @@ set -euo pipefail
 export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"
 mkdir -p evidence
 package=org.modrive.sandbox
-version=$(cat VERSION)
+version=${TEST_APK_VERSION:-$(cat VERSION)}
 apk="MODRIVE-$version-arm64.apk"
 (cd build && sha256sum --check SHA256SUMS)
 # A rebuild may have a different signing key. Keep the published binary as a
@@ -42,7 +42,7 @@ avd.ini.displayname=smoke
 abi.type=x86_64
 hw.cpu.arch=x86_64
 hw.cpu.ncore=2
-hw.ramSize=2560
+hw.ramSize=4096
 hw.lcd.height=1280
 hw.lcd.width=720
 hw.lcd.density=240
@@ -61,7 +61,7 @@ emulator -list-avds | grep -Fx smoke
 export ANDROID_SERIAL=emulator-5556
 adb start-server
 emulator @smoke -port 5556 -no-window -no-snapshot -no-boot-anim -no-audio -no-metrics \
-  -gpu swangle -feature -Vulkan -cores 2 -memory 2560 -skin 720x1280 \
+  -gpu swangle -feature -Vulkan -cores 2 -memory 4096 -skin 720x1280 \
   > evidence/emulator.log 2>&1 &
 emu=$!
 out=evidence
@@ -95,6 +95,13 @@ timeout 10 adb shell getprop sys.boot_completed | grep -q 1
 adb shell input keyevent 82
 adb shell wm dismiss-keyguard
 adb shell settings put system screen_off_timeout 900000
+adb shell getprop ro.build.version.sdk | grep -Fx 35
+# Let first-boot services and the launcher settle before rotating the AVD.
+for i in {1..30}; do
+  if adb shell dumpsys activity activities | grep -E 'topResumedActivity=.*[Ll]auncher'; then break; fi
+  sleep 2
+done
+sleep 10
 adb shell getprop ro.product.cpu.abilist | grep -F arm64-v8a
 adb shell getprop ro.dalvik.vm.native.bridge
 python="$RUNNER_TEMP/screen-tests/bin/python"
@@ -123,6 +130,9 @@ launch_game() {
   timeout 330 "$python" -u tools/smoke.py "$out" "$@"
   diagnostics
   grep -E '(mResumedActivity|topResumedActivity).*org.modrive.sandbox' "$out/activities.log"
+  grep -F 'OpenGL API OpenGL ES' "$out/runtime.log"
+  grep -F 'OnGodotMainLoopStarted' "$out/runtime.log"
+  if grep -E "ANR in $package|Application Not Responding: $package" "$out/window.log" "$out/activities.log"; then exit 1; fi
   if grep -E 'SCRIPT ERROR:|FATAL EXCEPTION|Failed to load script|SHADER ERROR:|Program linking failed|shader failed to compile' "$out/runtime.log"; then exit 1; fi
 }
 

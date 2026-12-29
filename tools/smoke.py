@@ -41,25 +41,36 @@ def difference(frame, ref, bounds):
     return sum(max(abs(c-d) for c, d in zip(u, v)) > 28 for u, v in zip(a, b)) / len(a)
 
 
-def dismiss_tutorial(frame, data):
+def dismiss_system_window(frame, data, handled):
     # The fresh Android 15 AVD (720p, 240 dpi) can cover the first frame with
     # a system navigation hint. Only touch its "Got it" button on that AVD.
     if frame.size != (1280, 720):
         return False
     windows = adb('shell', 'dumpsys', 'activity', 'activities').splitlines()
-    if not any('mCurrentFocus=' in line and 'ImmersiveModeConfirmation' in line for line in windows):
+    if not any('mFocusedApp=' in line and APP+'/' in line for line in windows):
         return False
-    if not any('mFocusedApp=' in line and APP in line for line in windows):
+    focus = next((line for line in windows if 'mCurrentFocus=' in line), '')
+    if 'Application Not Responding: '+APP in focus:
+        raise RuntimeError('MODRIVE is not responding')
+    if 'ImmersiveModeConfirmation' in focus:
+        name, x, y = 'fullscreen_tutorial', 927, 285
+    elif focus.rstrip().endswith('Application Not Responding: com.google.android.apps.nexuslauncher}'):
+        # "Wait" in the API 35 Pixel Launcher dialog only. Never accept a game ANR.
+        name, x, y = 'launcher_wait', 450, 435
+    else:
         return False
-    (OUT/'fullscreen_tutorial.png').write_bytes(data)
-    adb('shell', 'input', 'tap', 927, 285)
-    print('Dismissed Android fullscreen tutorial', flush=True)
+    if name in handled:
+        return False
+    handled.add(name)
+    (OUT/(name+'.png')).write_bytes(data)
+    adb('shell', 'input', 'tap', x, y)
+    print('Android first launch:', name, flush=True)
     return True
 
 
 def capture(name, condition, seconds=30):
     end = time.monotonic()+seconds
-    dismissed = False
+    handled = set()
     while True:
         time.sleep(2)
         if process_id() != pid:
@@ -67,8 +78,7 @@ def capture(name, condition, seconds=30):
         data = adb('exec-out', 'screencap', '-p', binary=True)
         (OUT/(name+'.png')).write_bytes(data)
         frame = Image.open(io.BytesIO(data)).convert('RGB')
-        if name == 'menu' and not dismissed and dismiss_tutorial(frame, data):
-            dismissed = True
+        if name == 'menu' and dismiss_system_window(frame, data, handled):
             continue
         contrast = max(ImageStat.Stat(frame).stddev)
         ratio = frame.width / frame.height
