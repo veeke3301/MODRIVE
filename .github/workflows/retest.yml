@@ -2,7 +2,7 @@ name: Android 15 · published APK
 on:
   push:
     branches: [main]
-    paths: ["tests/android/**", "tools/smoke.py", "tools/device_test.sh", ".github/workflows/retest.yml"]
+    paths: ["tests/android/release.sha256"]
   workflow_dispatch:
 
 permissions:

@@ -1,5 +1,6 @@
 """Exercise the published binary through real ADB touch events and inspect actual frames."""
 import io
+import os
 import subprocess
 import sys
 import time
@@ -7,6 +8,7 @@ from pathlib import Path
 from PIL import Image, ImageStat
 
 APP = 'org.modrive.sandbox'
+LEGACY = os.environ.get('TEST_APK_VERSION') in ('0.0.1-alpha','0.0.2-alpha','0.0.3-alpha')
 OUT = Path(sys.argv[1] if len(sys.argv) > 1 else 'evidence')
 OUT.mkdir(parents=True, exist_ok=True)
 
@@ -99,6 +101,8 @@ def home_visible(frame):
 
 def section(name, x, y):
     tap(x, y)
+    if name == 'mods' and not LEGACY:
+        return capture(name, lambda f: not home_visible(f) and orange(f,(1180,62,185,51))>.46)
     return capture(name, lambda f: not home_visible(f) and
                    difference(f, menu, (52,60,394,555)) > 0.12 and
                    orange(f, (655,190,740,370)) > 0.01)
@@ -166,7 +170,23 @@ def import_zip():
     section('choose_zip',1250,66)
     tap(346,682)
     pick_zip()
-    capture('installed',lambda f: orange(f,(628,260,90,44))>.09,40)
+    if LEGACY:
+        capture('installed',lambda f: orange(f,(628,260,90,44))>.09,40)
+    else:
+        def preview(f):
+            return green_car(f, (98,266,342,184))
+        capture('review',lambda f: orange(f,(1040,686,320,51))>.45 and preview(f),65)
+        if '--rig' not in sys.argv:
+            # beam.zip contains two trims. Toggle the second on and off.
+            tap(705,355)
+            capture('multiple',lambda f: orange(f,(874,261,33,31))>.36 and preview(f),45)
+            tap(705,355)
+            capture('single',lambda f: orange(f,(874,261,33,31))<.24 and preview(f),40)
+        tap(1168,712)
+        capture('installed',lambda f: orange(f,(1004,671,358,55))>.45 and
+                orange(f,(60,672,270,54))<.20 and not preview(f),60)
+        tap(203,700)
+        capture('manager',lambda f: orange(f,(1180,62,185,51))>.46 and preview(f),55)
     tap(92,100)
     capture('after_install',home_visible)
     section('car_list',225,335)

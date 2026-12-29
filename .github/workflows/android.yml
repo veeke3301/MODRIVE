@@ -2,8 +2,8 @@ name: Android ARM64
 on:
   push:
     branches: [main]
-    # Changes to the ADB tests exercise the pinned release in retest.yml.
-    paths: [VERSION, "tools/android.sh", "tools/install_ci.sh", "tools/test.sh"]
+    # Exercise the candidate when the device scenario or version changes.
+    paths: [VERSION, "tools/android.sh", "tools/install_ci.sh", "tools/test.sh", "tools/smoke.py", "tools/device_test.sh"]
   workflow_dispatch:
 
 permissions:
