@@ -246,7 +246,7 @@ func _draw() -> void:
 		var place:=center-Vector2(308,142)
 		box(Rect2(place,Vector2(616,284)),Color("111820"),24,STROKE)
 		var sequence:="%d / %d" % [maxi(1,app.import_total-app.import_queue.size()),app.import_total]
-		label(place.x+32,place.y+45,"ИМПОРТ   ·   "+sequence,17,MUTED)
+		label(place.x+32,place.y+45,"ЗАГРУЗКА КАРТЫ" if app.loading_map else "ИМПОРТ   ·   "+sequence,17,MUTED)
 		label(place.x+32,place.y+94,"Отмена…" if state[2] else state[0],26,WHITE,Bold,460)
 		if state[1]>=0: label(place.x+476,place.y+94,str(state[1])+"%",25,ORANGE,Bold,108,HORIZONTAL_ALIGNMENT_RIGHT)
 		var bar:=Rect2(place+Vector2(32,125),Vector2(552,8))
@@ -257,7 +257,7 @@ func _draw() -> void:
 		else: bar.size.x*=state[1]/100.0
 		if bar.size.x>1: box(bar,ORANGE,4)
 		if not state[2] and not state[3]:
-			button("cancel_import",Rect2(place+Vector2(32,171),Vector2(552,77)),"Отменить импорт")
+			button("cancel_import",Rect2(place+Vector2(32,171),Vector2(552,77)),"Отменить загрузку" if app.loading_map else "Отменить импорт")
 
 func home() -> void:
 	var x := left_margin

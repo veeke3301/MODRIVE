@@ -17,10 +17,24 @@ signal stream_error(detail:String)
 var car:Node3D
 var built:=0
 
-func setup(data,adjust:Array) -> bool:
+# Worker-safe preparation. Only private data and the TER handle cross
+# the thread boundary, after wait_to_finish(). Nodes stay on the main thread.
+static func prepare_roads(data):
+	var pages:=preload("res://mods/terrain_pages.gd").new()
+	if not data.side or not pages.open(data):
+		data.pack.report.fail("Карта BeamNG.drive · недоступен кэш TER.")
+		return null
+	data.pack.job.step("Индекс дорог",86)
+	var index:=preload("res://mods/level_roads.gd").new()
+	if not index.index(pages) or data.pack.job.cancelled(): return null
+	return index
+
+func setup(data,adjust:Array,prepared=null) -> bool:
 	var report=data.pack.report
-	if not data.side or not terrain.open(data): return report.fail("Карта BeamNG.drive · недоступен кэш TER.")
-	if not roads.index(terrain): return false
+	var index=prepared if prepared else prepare_roads(data)
+	if not index: return false
+	roads=index
+	terrain=index.terrain
 	materials=Materials.new(data)
 	props.index(terrain,materials)
 	transform=Placement.transform(adjust)

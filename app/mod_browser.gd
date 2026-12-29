@@ -291,7 +291,7 @@ func drive(ids:Array,solo:=false) -> void:
 	for kind in choices:
 		app.choose(choices[kind],kind)
 		if app.settings[kind]!=choices[kind]: return
-	app.play()
+	await app.play()
 	if app.driver and choices.has("interior"):
 		for i in 2: app.driver.change_camera()
 

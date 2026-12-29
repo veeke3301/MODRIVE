@@ -563,7 +563,13 @@ func test_collection(dir:String) -> void:
 	var map_id:=await store.install_async(dir.path_join("mesa.zip"),"map",self)
 	expect(map_id!="" and FileAccess.file_exists(folder.path_join(map_id+".terrain")),"commit TER after validation")
 	if not map_id: return
-	var road=store.load_mod(map_id)
+	var interrupt:=func():
+		if store.job: store.job.cancel()
+	interrupt.call_deferred()
+	var aborted=await store.load_level_async(map_id,self)
+	expect(not aborted and "отмен" in store.last_report.error and store.job==null,"cancel level reload")
+	if aborted: aborted.free()
+	var road=await store.load_level_async(map_id,self)
 	expect(road and road.has_meta("spawn") and absf(road.get_meta("spawn").origin.y-8.32)<.01,"project sky spawn onto native terrain")
 	if road:
 		expect(road.props.placements==1 and road.roads.samples>1 and is_nan(road.terrain.elevation(Vector3(255,0,-255))),"TER hole, instanced COLLADA CRLF, both road classes")

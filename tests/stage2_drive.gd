@@ -36,7 +36,7 @@ func run() -> void:
 		print("FAIL catalog or stored package")
 		quit(1)
 		return
-	var map=store.load_mod(id)
+	var map=await store.load_level_async(id,self)
 	print("reload=",map!=null," time_ms=",Time.get_ticks_msec()-start," ",store.last_report.describe())
 	if not map:
 		quit(1)

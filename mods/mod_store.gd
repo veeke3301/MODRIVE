@@ -109,6 +109,46 @@ func load_mod(id:String) -> Node3D:
 	if not pack: return null
 	return instantiate(pack,last_report)
 
+func read_installed_level(path:String, id:String, title:String, choice:Dictionary, task, report) -> Dictionary:
+	var pack:=Pack.new()
+	if not pack.open(path,"map",report,title,task,id,choice): return {}
+	if pack.manifest.id!=id or pack.manifest.type!="map" or not pack.choice.get("level",false):
+		report.fail("Изменился тип установленной карты.")
+		return {}
+	var level:=Level.new()
+	if not level.read(pack,directory,false) or task.cancelled(): return {}
+	var roads=World.prepare_roads(level)
+	if not roads: return {}
+	task.step("Подготовка старта",95)
+	return {"pack":pack,"level":level,"roads":roads}
+
+func load_level_async(id:String,tree:SceneTree) -> Node3D:
+	if job: return null
+	last_report=Report.new()
+	var reason:=status(id)
+	if reason:
+		last_report.fail(reason)
+		return null
+	job=Job.new(maximum)
+	job.step("Открытие карты",0)
+	var m:Dictionary=catalog[id]
+	var choice:Dictionary=labels.get_value("choice",id,{}).duplicate(true)
+	worker=Thread.new()
+	var world:Node3D
+	if worker.start(read_installed_level.bind(path_of(m),id,m.name,choice,job,last_report))==OK:
+		while worker.is_alive(): await tree.process_frame
+		var plan=worker.wait_to_finish()
+		if not job.commit_allowed():
+			last_report.fail("Загрузка отменена.")
+		elif plan and not last_report.error:
+			world=instantiate(plan.pack,last_report,plan)
+		if not world and not last_report.error: last_report.fail("Не удалось открыть карту.")
+	else: last_report.fail("Не удалось запустить загрузку карты.")
+	cleanup()
+	worker=null
+	job=null
+	return world
+
 func instantiate(pack, report, prepared:Dictionary={}) -> Node3D:
 	var m:Dictionary = pack.manifest
 	if pack.choice.get("level",false):
@@ -117,7 +157,7 @@ func instantiate(pack, report, prepared:Dictionary={}) -> Node3D:
 			data=Level.new()
 			if not data.read(pack,directory,false): return null
 		var world:=World.new()
-		if world.setup(data,adjustment(m.id)): return world
+		if world.setup(data,adjustment(m.id),prepared.get("roads")): return world
 		world.free()
 		return null
 	var textures = prepared.get("textures",Textures.new(pack.job))
@@ -219,6 +259,9 @@ func prepare(source:String, kind:String, task, choice:={}, replace:="", preview:
 		var level:=Level.new()
 		if not level.read(pack,scratch,true): return result
 		result["level"]=level
+		if not preview:
+			result["roads"]=World.prepare_roads(level)
+			if not result.roads: return result
 	elif pack.native or (m.type!="library" and m.model.get_extension().to_lower()=="glb"):
 		var cached:=vehicle.cached_format(pack)
 		var bytes:=vehicle.convert(pack) if cached else pack.bytes(m.model)

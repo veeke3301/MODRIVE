@@ -16,6 +16,7 @@ var car:Node3D
 var stage
 var driver
 var busy := false
+var loading_map := false
 var import_queue:Array = []
 var import_total := 0
 var import_details:PackedStringArray=[]
@@ -188,11 +189,24 @@ func _exit_tree() -> void:
 	store.shutdown()
 
 func play() -> void:
-	if driver: return
+	if driver or busy: return
 	var road:Node3D
 	if settings.map=="builtin_map":
 		road=Circuit.new()
 		road.build()
+	elif store.labels.get_value("choice",settings.map,{}).get("level",false):
+		loading_map=true
+		browser.start_queue([settings.map])
+		import_queue.clear()
+		await browser.stop_preview()
+		if not browser.cancelled: road=await store.load_level_async(settings.map,get_tree())
+		loading_map=false
+		busy=false
+		ui.queue_redraw()
+		if browser.cancelled:
+			if road: road.free()
+			ui.note("Загрузка отменена.")
+			return
 	else: road=store.load_mod(settings.map)
 	if not road:
 		ui.note(store.last_report.describe())
