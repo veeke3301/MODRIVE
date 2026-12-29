@@ -3,7 +3,7 @@ config_version=5
 
 [application]
 config/name="MODRIVE"
-config/version="0.0.2-alpha"
+config/version="0.0.3-alpha"
 config/features=PackedStringArray("4.8", "Mobile")
 run/main_scene="res://app/Main.tscn"
 config/icon="res://art/mark.svg"

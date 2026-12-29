@@ -146,6 +146,17 @@ check_apk() {
     mkdir -p "$out"
     adb shell am force-stop "$package"
     launch_game --restored
+
+    # Start with a clean garage on this run's disposable CI emulator only.
+    [[ "${GITHUB_ACTIONS:-}" == true && "$(adb emu avd name | head -1 | tr -d '\r')" == smoke ]]
+    adb shell am force-stop "$package"
+    adb shell pm clear "$package" | grep -q Success
+    out=evidence/candidate-rig
+    mkdir -p "$out"
+    sha256sum "$file" | tee "$out/apk.sha256"
+    adb push "$RUNNER_TEMP/fixture/uniform.zip" /sdcard/Download/MODRIVE-test.zip
+    adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/MODRIVE-test.zip
+    launch_game --rig
   else
     launch_game
   fi

@@ -30,7 +30,7 @@ export ANDROID_HOME="$HOME/Android/Sdk"
 bash tools/test.sh
 bash tools/android.sh
 (cd build && sha256sum --check SHA256SUMS)
-adb install build/MODRIVE-0.0.2-alpha-arm64.apk
+adb install build/MODRIVE-0.0.3-alpha-arm64.apk
 ```
 
 В APK включена только arm64-v8a. Скрипт проверяет подпись, выравнивание, имя пакета, версию, точку входа, ZIP CRC, наличие игровых ресурсов и заголовки ELF64/AArch64. Для ручной установки скачайте файл из Releases и откройте его на Android. Приложению нужен 64-битный Android c поддержкой OpenGL ES 3 или Vulkan. Минимальный API шаблона — 24. Рекомендуется Android 11 и новее.

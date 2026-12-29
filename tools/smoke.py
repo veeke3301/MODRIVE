@@ -95,7 +95,7 @@ def section(name, x, y):
 
 
 def green_car(frame, bounds=(650,215,705,395)):
-    # The disposable DAE has a solid green DDS paint. No demo car uses this color.
+    # Both disposable test cars have green paint. No demo car uses this color.
     pixels = samples(frame, bounds)
     return sum(g > 48 and g > r*1.35 and g > b*1.18 for r,g,b in pixels)/len(pixels) > .045
 
@@ -164,7 +164,8 @@ def import_zip():
     capture('imported_car',green_car,40)
     tap(92,100)
     capture('imported_home',lambda f: green_car(f) and orange(f,(65,195,330,75))>.50)
-    print('PASS DocumentsUI ZIP, car list and DDS paint. Process',pid)
+    source = 'rigged GLB, 8192px PNG and high compression' if '--rig' in sys.argv else 'DAE and DDS paint'
+    print('PASS DocumentsUI ZIP, car list and',source,'Process',pid)
 
 
 time.sleep(4)
@@ -186,6 +187,9 @@ if '--menu-only' in sys.argv:
     print('PASS cold launch from portrait. Process', pid)
     sys.exit(0)
 width, height = menu.size
+if '--rig' in sys.argv:
+    import_zip()
+    sys.exit(0)
 for name, x, y in [('garage',225,335), ('maps',225,415), ('mods',225,495),
                    ('settings',225,575), ('import',1250,66)]:
     section(name, x, y)
