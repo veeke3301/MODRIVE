@@ -47,6 +47,10 @@ func sample_region(start:Vector2i,stride:int,divisions:int) -> Dictionary:
 	var paint:=PackedByteArray()
 	var uv:=PackedVector2Array()
 	var normals:=PackedVector3Array()
+	points.resize(w*h)
+	paint.resize(w*h)
+	uv.resize(w*h)
+	normals.resize(w*h)
 	var factor:float=level.height/65536.0
 	var left:=maxi(0,start.x-stride)
 	var right:=mini(size-1,finish.x+stride)
@@ -64,9 +68,10 @@ func sample_region(start:Vector2i,stride:int,divisions:int) -> Dictionary:
 		if colors.size()!=width: return {}
 		for i in w:
 			var x:=mini(finish.x,start.x+i*stride)
-			paint.append(colors[x-left])
-			points.append(offset+Vector3(-x*step,data.decode_u16((x-left)*2)*factor,z*step))
-			uv.append(Vector2(x*step,(size-z)*step))
+			var index:=j*w+i
+			paint[index]=colors[x-left]
+			points[index]=offset+Vector3(-x*step,data.decode_u16((x-left)*2)*factor,z*step)
+			uv[index]=Vector2(x*step,(size-z)*step)
 	for j in h:
 		var low:=maxi(start.y+(j-1)*stride,0)
 		var high:=mini(start.y+(j+1)*stride,size-1)
@@ -77,7 +82,7 @@ func sample_region(start:Vector2i,stride:int,divisions:int) -> Dictionary:
 			var after:=mini(x+stride,size-1)
 			var dx:=(here.decode_u16((after-left)*2)-here.decode_u16((before-left)*2))*factor
 			var dz:float=(rows[j+2].decode_u16((x-left)*2)-rows[j].decode_u16((x-left)*2))*factor
-			normals.append(Vector3(dx/((after-before)*step),1.0,-dz/((high-low)*step)).normalized())
+			normals[j*w+i]=Vector3(dx/((after-before)*step),1.0,-dz/((high-low)*step)).normalized()
 	return {"w":w,"h":h,"points":points,"paint":paint,"uv":uv,"normals":normals}
 
 func elevation(p:Vector3) -> float:
@@ -131,8 +136,9 @@ func emit_page(parent:Node3D,d:Dictionary,materials,lod_stride:int) -> bool:
 			if slot==255: continue
 			if slot>=level.layers.size(): slot=-1
 			if not groups.has(slot): groups[slot]=PackedInt32Array()
+			var group:PackedInt32Array=groups[slot]
 			for k in [i,i+w,i+1,i+1,i+w,i+1+w]:
-				groups[slot].append(k)
+				group.append(k)
 				if not lod_stride: faces.append(pts[k])
 	var mesh:=ArrayMesh.new()
 	var normals:PackedVector3Array=d.normals
@@ -141,6 +147,10 @@ func emit_page(parent:Node3D,d:Dictionary,materials,lod_stride:int) -> bool:
 		# Short vertical edge skirts cover differing sample intervals. They
 		# remain visual only, never creating walls at the edge of a road.
 		var drop:=Vector3.DOWN*minf(level.height,maxf(1.0,step*lod_stride))
+		# One lowered vertex per border sample, shared even across corners.
+		# Index zero belongs to the original grid and marks an unused entry.
+		var lower:=PackedInt32Array()
+		lower.resize(w*h)
 		for edge in [Vector3i(0,1,w),Vector3i((h-1)*w,1,w),Vector3i(0,w,h),Vector3i(w-1,w,h)]:
 			for j in edge.z-1:
 				var a:int=edge.x+j*edge.y
@@ -149,12 +159,14 @@ func emit_page(parent:Node3D,d:Dictionary,materials,lod_stride:int) -> bool:
 				var slot:int=d.paint[inside_cell]
 				if slot==255: continue
 				if slot>=level.layers.size(): slot=-1
-				var base:=pts.size()
 				for k in [a,b]:
+					if lower[k]: continue
+					lower[k]=pts.size()
 					pts.append(pts[k]+drop)
 					uv.append(uv[k])
 					normals.append(normals[k])
-				for k in [a,b,base,base,b,base+1]: groups[slot].append(k)
+				var group:PackedInt32Array=groups[slot]
+				for k in [a,b,lower[a],lower[a],b,lower[b]]: group.append(k)
 	for slot in groups:
 		var arrays:=[]
 		arrays.resize(Mesh.ARRAY_MAX)
@@ -184,9 +196,15 @@ func emit_page(parent:Node3D,d:Dictionary,materials,lod_stride:int) -> bool:
 		if paint.detail_enabled: arrays[Mesh.ARRAY_TEX_UV2]=arrays[Mesh.ARRAY_TEX_UV]
 		if paint.normal_enabled or paint.detail_enabled:
 			var tangents:=PackedFloat32Array()
-			for n in arrays[Mesh.ARRAY_NORMAL]:
+			var directions:PackedVector3Array=arrays[Mesh.ARRAY_NORMAL]
+			tangents.resize(4*directions.size())
+			for i in directions.size():
+				var n:=directions[i]
 				var tangent:=Vector3(-n.y,n.x,0).normalized()
-				tangents.append_array(PackedFloat32Array([tangent.x,tangent.y,tangent.z,-1.0]))
+				tangents[4*i]=tangent.x
+				tangents[4*i+1]=tangent.y
+				tangents[4*i+2]=tangent.z
+				tangents[4*i+3]=-1.0
 			arrays[Mesh.ARRAY_TANGENT]=tangents
 		arrays[Mesh.ARRAY_INDEX]=indices
 		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
