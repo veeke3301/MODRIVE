@@ -113,6 +113,52 @@ func test_dae_markup(base:String) -> void:
 	expect(convert_dae(base+"/wrong-tag.dae",xml.replace("</p>","</q>"))==null and "строка" in last_error and "</p>" in last_error,"name the mismatched tag and source line")
 	expect(convert_dae(base+"/truncated.dae",large.left(large.length()-3))==null and "байт" in last_error,"stream diagnoses truncated markup")
 
+func test_bound_texture(base:String) -> void:
+	var xml:=dae("""<triangles material="panel" count="1">
+<input semantic="VERTEX" source="#v"/>
+<input semantic="TEXCOORD" source="#xyz" set="0"/>
+<input semantic="TEXCOORD" source="#uv" set="1"/>
+<p>0 1 2</p></triangles>""")
+	xml=xml.replace("</COLLADA>","""<library_images><image id="cloth">
+<init_from><ref>/vehicles/sample/trim/fabric.color.dds</ref></init_from></image></library_images>
+<library_effects><effect id="fx"><profile_COMMON>
+<newparam sid="sampler"><sampler2D><instance_image url="#cloth"/></sampler2D></newparam>
+<technique><lambert><diffuse><texture texture="sampler" texcoord="fabricUV"/></diffuse></lambert></technique>
+</profile_COMMON></effect></library_effects>
+<library_materials><material id="seat"><instance_effect url="#fx"/></material></library_materials>
+<library_visual_scenes><visual_scene><node name="interior"><instance_geometry url="#g">
+<bind_material><technique_common><instance_material symbol="panel" target="#seat">
+<bind_vertex_input semantic="fabricUV" input_semantic="TEXCOORD" input_set="1"/>
+</instance_material></technique_common></bind_material></instance_geometry></node></visual_scene></library_visual_scenes>
+</COLLADA>""")
+	var path:=base+"/wrapped.zip"
+	var zip:=ZIPPacker.new()
+	zip.open(path)
+	put(zip,"Release/vehicles/sample/car.dae",xml)
+	var img:=Image.create_empty(4,4,false,Image.FORMAT_RGBA8)
+	for folder in ["common","sample"]:
+		img.fill(Color.RED if folder=="common" else Color.GREEN)
+		zip.start_file("Release/vehicles/"+folder+"/trim/fabric.color.png")
+		zip.write_file(img.save_png_to_buffer())
+		zip.close_file()
+	zip.close()
+	var pack:=Pack.new()
+	var diag:=Report.new()
+	if not pack.open(path,"car",diag):
+		expect(false,"open wrapped archive")
+		return
+	var writer:=Builder.new(pack)
+	var beam:=Beam.new()
+	var ok:=beam.read(pack,writer) and Dae.new().read(pack,writer,beam,pack.models[0])
+	expect(ok and writer.doc.meshes.size()==1,"read COLLADA with explicit texture binding")
+	expect(writer.textures.get("Release/vehicles/sample/trim/fabric.color.png",-1)==0 and writer.doc.images.size()==1,
+		"COLLADA 1.5 resolves the exact virtual path inside a wrapper despite a common file with the same name")
+	if ok and writer.doc.meshes.size()==1:
+		var attrs:Dictionary=writer.doc.meshes[0].primitives[0].attributes
+		var view:Dictionary=writer.doc.bufferViews[writer.doc.accessors[attrs.TEXCOORD_0].bufferView]
+		expect(writer.binary.decode_float(view.byteOffset+8)==1.0,"bind_vertex_input selects set 1 for the seat fabric")
+	DirAccess.remove_absolute(path)
+
 func test_beam(base:String) -> void:
 	var path:=base+"/slots.zip"
 	var zip:=ZIPPacker.new()
@@ -177,6 +223,7 @@ func _init() -> void:
 	DirAccess.make_dir_recursive_absolute(base)
 	test_dae(base)
 	test_dae_markup(base)
+	test_bound_texture(base)
 	test_beam(base)
 	test_audio(base)
 	print("stage2 vehicle: ",checks," checks, ",failures," failures")

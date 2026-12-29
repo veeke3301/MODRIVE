@@ -103,6 +103,13 @@ static func resolve_local(pack,ref:String,base:String,scope:String,by_file:Dicti
 	var bases:Array[String]=[]
 	if base and not virtual: bases.append(base.to_lower().path_join(rel))
 	if not contains_parent:
+		# A mod may be wrapped in a release folder. Resolve virtual vehicle
+		# paths next to the referring file before falling back to basenames
+		# (which can collide between this vehicle and vehicles/common).
+		if not scope and rel.begins_with("vehicles/"):
+			var owner:=base.to_lower()
+			var marker:=("/"+owner+"/").find("/vehicles/")
+			if marker>0: bases.append(owner.left(marker)+rel)
 		bases.append(rel)
 		if scope and rel.begins_with("levels/"):
 			var pos:=scope.find("levels/")

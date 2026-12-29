@@ -169,7 +169,10 @@ func convert_document() -> bool:
 		_: return report.fail("Неизвестная вертикальная ось DAE · "+file)
 	basis.basis=basis.basis.scaled(Vector3.ONE*unit)
 	for image in each(child(root,"library_images"),"image"):
-		images[attr(image,"id")]=value(image,"init_from")
+		# COLLADA 1.5 nests the local reference in <init_from><ref>.
+		var init:=child(image,"init_from")
+		var ref:=value(init,"ref")
+		images[attr(image,"id")]=ref if ref else init.get("text","").strip_edges()
 	for effect in each(child(root,"library_effects"),"effect"):
 		effects[attr(effect,"id")]=read_effect(child(effect,"profile_COMMON"))
 	for mat in each(child(root,"library_materials"),"material"):
@@ -201,14 +204,20 @@ func read_effect(profile:Dictionary) -> Dictionary:
 	for param in each(profile,"newparam"):
 		var key:=attr(param,"sid")
 		if child(param,"surface"): refs[key]=value(child(param,"surface"),"init_from")
-		if child(param,"sampler2D"): refs[key]=value(child(param,"sampler2D"),"source")
+		var sampler:=child(param,"sampler2D")
+		if sampler:
+			var url:=attr(child(sampler,"instance_image"),"url")
+			refs[key]=url.trim_prefix("#") if url.begins_with("#") else value(sampler,"source")
 	var technique:=child(profile,"technique")
 	for tag in ["phong","lambert","blinn","constant"]:
 		var diffuse:=child(child(technique,tag),"diffuse")
 		if not diffuse: continue
-		var key:=attr(child(diffuse,"texture"),"texture")
+		var texture:=child(diffuse,"texture")
+		var key:=attr(texture,"texture")
 		for i in 2: key=refs.get(key,key)
-		if key: out["baseColorMap"]=images.get(key,key)
+		if key:
+			out["baseColorMap"]=images.get(key,key)
+			out["texcoord"]=attr(texture,"texcoord")
 		var color:=numbers(child(diffuse,"color"))
 		if color.size() in [3,4]: out["baseColor"]=Array(color)
 		break
@@ -238,7 +247,16 @@ func visit(n:Dictionary, pose:Transform3D,depth:=0) -> bool:
 		if not config.accept(label): continue
 		var bindings:={}
 		for m in each(child(child(item,"bind_material"),"technique_common"),"instance_material"):
-			bindings[attr(m,"symbol")]=attr(m,"target").trim_prefix("#")
+			var target:=attr(m,"target").trim_prefix("#")
+			var uv_set:=-1
+			if materials.has(target):
+				var uv_name:String=materials[target][1].get("texcoord","")
+				for input in each(m,"bind_vertex_input"):
+					if not uv_name or attr(input,"input_semantic")!="TEXCOORD" or attr(input,"semantic")!=uv_name: continue
+					var channel:=attr(input,"input_set")
+					if channel.is_valid_int() and channel.to_int()>=0: uv_set=channel.to_int()
+					break
+			bindings[attr(m,"symbol")]=[target,uv_set]
 		if not mesh(geometry[id],label,pose,bindings): return false
 	for nested in each(n,"node"):
 		if not visit(nested,pose,depth+1): return false
@@ -316,10 +334,11 @@ func mesh_copy(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary)
 			if block.tag in ["lines","linestrips"]: report.warn("Линии DAE не являются поверхностью · "+label.left(80))
 			continue
 		var symbol:=attr(block,"material")
-		var key:String=bindings.get(symbol,symbol)
+		var binding:Array=bindings.get(symbol,[symbol,-1])
+		var key:String=binding[0]
 		var appearance:Array=materials.get(key,[key if key else label,{}])
 		var mat:Dictionary=config.material(appearance[0],appearance[1],file.get_base_dir())
-		if not primitive(block,label,pose,sources,vertices,mat):
+		if not primitive(block,label,pose,sources,vertices,mat,binding[1]):
 			return report.fail("Повреждены индексы DAE · "+label+" · "+file)
 	return true
 
@@ -343,12 +362,12 @@ static func components(params:PackedStringArray,uv:bool) -> PackedInt32Array:
 		slots.append(index)
 	return slots
 
-func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary,vertices:Dictionary,mat:Dictionary) -> bool:
+func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary,vertices:Dictionary,mat:Dictionary,preferred_uv:int) -> bool:
 	var size:=0
 	var inputs:={}
 	# VERTEX can contain multiple streams with the same index (normal
 	# and texture coordinates as well as position). Explicit input sets
-	# have priority, especially TEXCOORD set 0.
+	# have priority. A material can bind its diffuse UVs per instance.
 	for inp in each(block,"input"):
 		var offset:=attr(inp,"offset","0").to_int()
 		if offset<0 or offset>31: return false
@@ -359,17 +378,25 @@ func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary
 		for sem in vertices[ref]:
 			var src:Array=vertices[ref][sem]
 			inputs[sem]=[offset,src[0],src[1],src[2],src[3],src[4],src[5]]
-	var uv_set:=0x7fffffff
+	var uv_set:=-1
+	for inp in each(block,"input"):
+		if attr(inp,"semantic")!="TEXCOORD": continue
+		var set_id:=attr(inp,"set","0").to_int()
+		if set_id<0: return false
+		if set_id==preferred_uv:
+			uv_set=set_id
+			break
+		if uv_set<0 or set_id<uv_set: uv_set=set_id
+	if preferred_uv>=0 and uv_set!=preferred_uv: report.warn("Нет привязанного канала UV DAE · "+label.left(80))
 	for inp in each(block,"input"):
 		var sem:=attr(inp,"semantic")
 		if sem not in ["POSITION","NORMAL","TEXCOORD"]: continue
 		var offset:=attr(inp,"offset","0").to_int()
 		var set_id:=attr(inp,"set","0").to_int()
-		if sem=="TEXCOORD" and set_id>=uv_set: continue
+		if sem=="TEXCOORD" and set_id!=uv_set: continue
 		var ref:=attr(inp,"source").trim_prefix("#")
 		if not sources.has(ref): return false
 		var src:Array=sources[ref]
-		if sem=="TEXCOORD": uv_set=set_id
 		inputs[sem]=[offset,src[0],src[1],src[2],src[3],src[4],src[5]]
 	if not inputs.has("POSITION") or size==0: return false
 	for sem in inputs:
