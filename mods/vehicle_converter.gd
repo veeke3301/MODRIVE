@@ -8,7 +8,7 @@ const REVISION := "v3"
 func cache_path(directory:String, pack) -> String:
 	# Native models use only data inside their immutable source. The generated
 	# identifier includes its SHA-256 prefix, covering textures and configuration.
-	return directory.path_join(pack.manifest.id+"."+REVISION+".glb")
+	return directory.path_join(pack.manifest.id+"."+REVISION+("-max" if pack.job.maximum else "")+".glb")
 
 func convert(pack) -> PackedByteArray:
 	var builder:=Builder.new(pack)

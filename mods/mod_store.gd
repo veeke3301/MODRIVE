@@ -20,11 +20,12 @@ var disabled := []
 var issues := []
 var labels := ConfigFile.new()
 var last_report := Report.new()
+var maximum:=false
 var job
 var worker:Thread
 
 func cleanup() -> void:
-	for filename in [".installing",".converting"]:
+	for filename in [".installing",".converting",".dae-working"]:
 		var temporary:=directory.path_join(filename)
 		if FileAccess.file_exists(temporary):
 			DirAccess.remove_absolute(temporary)
@@ -62,7 +63,7 @@ func path_of(m:Dictionary) -> String:
 
 func get_pack(m:Dictionary, report) -> RefCounted:
 	var pack := Pack.new()
-	if not pack.open(path_of(m),m.type,report,m.name,null,m.id) or pack.manifest.id!=m.id or pack.manifest.type!=m.type: return null
+	if not pack.open(path_of(m),m.type,report,m.name,Job.new(maximum),m.id) or pack.manifest.id!=m.id or pack.manifest.type!=m.type: return null
 	return pack
 
 func adjustment(id:String) -> Array:
@@ -142,12 +143,12 @@ func instantiate(pack, report, prepared:Dictionary={}) -> Node3D:
 
 func install(source:String, kind:String) -> String:
 	if job: return ""
-	job=Job.new()
+	job=Job.new(maximum)
 	return finish(prepare(source,kind,job))
 
 func install_async(source:String, kind:String, tree:SceneTree) -> String:
 	if job: return ""
-	job=Job.new()
+	job=Job.new(maximum)
 	worker=Thread.new()
 	if worker.start(prepare.bind(source,kind,job))!=OK:
 		last_report=Report.new()

@@ -7,16 +7,44 @@ var stopped := false
 var sealed := false
 var phase := "Подготовка"
 var percent := 0
-var budget := memory_budget()
-var fingerprint := ""
+var budget:int
+var maximum:bool
+var available:int
+var fingerprint:=""
 
-static func memory_budget() -> int:
-	var info := OS.get_memory_info()
-	var available := int(info.get("available",0))
-	if available<=0: available=int(info.get("free",0))
-	if available<=0: available=512*MIB
-	# Leave room for the scene, decoded arrays, driver allocations and the OS.
-	return clampi(available/6, 8*MIB, 768*MIB)
+func _init(high_quality:=false) -> void:
+	maximum=high_quality
+	available=available_bytes()
+	budget=compute_budget(available,high_quality)
+
+static func parse_available(text:String) -> int:
+	for line in text.split("\n"):
+		if not line.begins_with("MemAvailable:"): continue
+		var amount:=line.get_slice(":",1).strip_edges().trim_suffix("kB").strip_edges()
+		if amount.is_valid_int() and amount.to_int()>0 and amount.to_int()<1<<40:
+			return amount.to_int()*1024
+	return 0
+
+static func available_bytes() -> int:
+	# Procfs files can report length 0. Read a bounded prefix, never use MemTotal.
+	if OS.get_name() in ["Android","Linux"]:
+		var proc:=FileAccess.open("/proc/meminfo",FileAccess.READ)
+		if proc:
+			var amount:=parse_available(proc.get_buffer(4096).get_string_from_ascii())
+			if amount>0: return amount
+	var info:=OS.get_memory_info()
+	var amount:=int(info.get("available",0))
+	if amount<=0: amount=int(info.get("free",0))
+	return maxi(amount,0)
+
+static func compute_budget(amount:int,high_quality:bool) -> int:
+	if amount<=0: return 512*MIB/6
+	var safe:=maxi(0,amount-mini(256*MIB,amount/4))
+	return clampi(safe/(5 if high_quality else 6),8*MIB,(1536 if high_quality else 1024)*MIB)
+
+func headroom(required:int) -> bool:
+	var now:=available_bytes()
+	return now==0 or now>=required+mini(128*MIB,now/4)
 
 func cancel() -> void:
 	mutex.lock()

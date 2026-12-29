@@ -10,7 +10,7 @@ func _init(task=null) -> void:
 	job=task if task else Job.new()
 	# The persistent budget covers RGBA and mip levels. Only one larger
 	# source image is decoded at a time when adaptation is necessary.
-	limit_pixels=clampi(job.budget/6,1048576,96*1048576)
+	limit_pixels=clampi(job.budget/(4 if job.maximum else 6),1048576,(192 if job.maximum else 96)*1048576)
 	decode_pixels=mini(LIMIT*LIMIT,job.budget/3)
 
 static func reduce(dims:Vector2i) -> Vector2i:

@@ -23,6 +23,7 @@ func run() -> void:
 	await test_vehicle_config(dir)
 	test_corsa(dir)
 	test_topology(dir)
+	test_memory()
 	var store := Store.new(dir.path_join("mods"))
 	for file in ["stride.glb","bad_ref.glb","wrong_scene.glb","broken.glb","url.glb","loop.glb","bad_id.zip","oversize.zip","bad_dep.zip","bad_manifest.zip","missing_model.zip","traversal.zip","invalid.zip","duplicate.zip","foreign.zip"]:
 		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,file+" should fail")
@@ -375,3 +376,10 @@ func test_topology(dir:String) -> void:
 	var plan:={}
 	var ok:bool=decoder.preflight(FileAccess.get_file_as_bytes(dir.path_join("strip.glb")),report,Store.Textures.new(),plan)
 	expect(ok and plan.extra.to_int32_array()==PackedInt32Array([0,1,2,2,1,3,4,5,6,6,5,7]),"strip winding survives repeated vertices")
+
+func test_memory():
+	var job=Store.Job
+	expect(job.parse_available("MemTotal: 88888888 kB\nMemFree: 1 kB\nMemAvailable: 12345 kB\n")==12345*1024,"available RAM, not total or free")
+	expect(job.parse_available("MemTotal: 100000 kB")==0,"missing available")
+	expect(job.compute_budget(4*1073741824,true)>job.compute_budget(4*1073741824,false),"maximum import mode")
+	expect(job.compute_budget(512*1048576,true)<128*1048576,"small memory stays bounded")

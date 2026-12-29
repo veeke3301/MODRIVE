@@ -120,17 +120,20 @@ static func extend_sizes(extra:PackedByteArray, values:Array) -> bool:
 		p=end
 	return false
 
-func read(name:String, cap:int) -> PackedByteArray:
+func read(name:String, cap:int, sink:FileAccess=null) -> PackedByteArray:
 	var empty := PackedByteArray()
 	if not entries.has(name): return empty
 	var entry:Dictionary=entries[name]
 	# A uniform texture may be extremely compressible. Bound actual output, not
 	# ratios. The consumer, the per-file allowance and the session all have limits.
-	var ceiling:=mini(cap,job.budget)
+	var ceiling:=mini(cap,job.budget*4 if sink else job.budget)
 	if entry.size>ceiling:
 		report.fail("Размер %.1f МиБ превышает доступные %.1f МиБ · %s" % [entry.size/1048576.0,ceiling/1048576.0,name])
 		return empty
-	if entry.bytes>job.budget*2:
+	if not sink and entry.size>8388608 and not job.headroom(entry.size*2):
+		report.fail("Недостаточно свободной ОЗУ · "+name)
+		return empty
+	if entry.bytes>job.budget*(4 if sink else 2):
 		report.fail("Слишком большой объём входных данных ZIP · "+name)
 		return empty
 	if entry.size>job.budget*4-expanded_total:
@@ -149,6 +152,7 @@ func read(name:String, cap:int) -> PackedByteArray:
 		report.fail("Не удалось запустить распаковку.")
 		return empty
 	var out := PackedByteArray()
+	var written:=0
 	var remaining:int=entry.bytes
 	while true:
 		if job.cancelled():
@@ -177,7 +181,7 @@ func read(name:String, cap:int) -> PackedByteArray:
 		while used<input.size():
 			var ret := stream.put_partial_data(input.slice(used))
 			var avail := stream.get_available_bytes()
-			if ret[0]!=OK or (not ret[1] and not avail) or avail>entry.size-out.size():
+			if ret[0]!=OK or (not ret[1] and not avail) or avail>entry.size-written:
 				report.fail("Повреждены данные, CRC или размер · "+name)
 				return empty
 			used+=ret[1]
@@ -186,12 +190,23 @@ func read(name:String, cap:int) -> PackedByteArray:
 				if decoded[0]!=OK or decoded[1].size()!=avail:
 					report.fail("Распаковка прервана · "+name)
 					return empty
-				out.append_array(decoded[1])
+				written+=avail
+				if sink:
+					if not sink.store_buffer(decoded[1]):
+						report.fail("Не удалось записать временную DAE.")
+						return empty
+					if written/(8*1048576)!=(written-avail)/(8*1048576):
+						var dir:=DirAccess.open(sink.get_path().get_base_dir())
+						if not dir or not job.fits_disk(dir.get_space_left(),entry.size-written):
+							report.fail("Недостаточно места для распаковки DAE.")
+							return empty
+						job.step("Распаковка DAE",50+int(10*written/maxi(1,entry.size)))
+				else: out.append_array(decoded[1])
 				if out.size()>=12 and out.size()-avail<12 and name.get_extension().to_lower()=="glb":
 					if out.decode_u32(0)!=0x46546c67 or out.decode_u32(4)!=2 or out.decode_u32(8)!=entry.size:
 						report.fail("Неверная сигнатура, версия или длина GLB в ZIP · "+name)
 						return empty
-			if remaining==0 and used==input.size()-1 and out.size()==entry.size: return out
+			if remaining==0 and used==input.size()-1 and written==entry.size: return out
 			if job.cancelled():
 				report.fail("Импорт отменён.")
 				return empty

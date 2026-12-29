@@ -13,6 +13,7 @@ var basis:=Transform3D.IDENTITY
 var floats_left:=0
 var instances:=0
 var xml_count:=0
+var spool
 
 func parse(data:PackedByteArray) -> Dictionary:
 	var xml:=XMLParser.new()
@@ -28,6 +29,10 @@ func parse(data:PackedByteArray) -> Dictionary:
 				xml_count+=1
 				var tag:=xml.get_node_name().get_slice(":",xml.get_node_name().count(":"))
 				var n:={"tag":tag,"attr":{},"children":[],"text":""}
+				if spool and tag in ["p","float_array","vcount"]:
+					if spool.cursor>=spool.ranges.size(): return {}
+					n["span"]=spool.ranges[spool.cursor]
+					spool.cursor+=1
 				if xml.get_attribute_count()>48: return {}
 				for a in xml.get_attribute_count():
 					var value:=xml.get_attribute_value(a)
@@ -92,6 +97,7 @@ func parse_numbers(text:String) -> PackedFloat32Array:
 	return result
 
 func numbers(n:Dictionary) -> PackedFloat32Array:
+	if n.has("span"): return spool.numbers(n.span,self)
 	if n.has("values_array"): return n.values_array
 	return parse_numbers(n.get("text",""))
 
@@ -101,12 +107,23 @@ func read(source, output, settings, path:String) -> bool:
 	config=settings
 	report=pack.report
 	file=path
-	# One bounded input entry. The parser drops text as it packs each numeric array.
+	var ok:=convert_document()
+	if spool: spool.close()
+	geometry.clear()
+	materials.clear()
+	return ok
+
+func convert_document() -> bool:
 	floats_left=mini(24000000,pack.job.budget/6)
-	var raw:PackedByteArray=pack.bytes(file)
-	if raw.is_empty(): return report.fail("Пустой файл DAE · "+file)
+	var raw:PackedByteArray
+	if pack.byte_size(file)>=mini(8388608,pack.job.budget/4):
+		spool=preload("res://mods/dae_stream.gd").new()
+		raw=spool.open(pack,file)
+	else: raw=pack.bytes(file)
+	if raw.is_empty(): return report.fail("Не удалось прочитать структуру DAE · "+file)
 	var root:=parse(raw)
 	raw=PackedByteArray()
+	if spool and spool.cursor!=spool.ranges.size(): return report.fail("Повреждён индекс DAE · "+file)
 	if root.get("tag")!="COLLADA": return report.fail("Неверный или слишком сложный XML COLLADA · "+file)
 	var asset:=child(root,"asset")
 	var unit:=attr(child(asset,"unit"),"meter","1").to_float()
@@ -202,6 +219,9 @@ func mesh(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary) -> b
 func mesh_copy(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary) -> bool:
 	if not pose.is_finite() or absf(pose.basis.determinant())<1.0e-14:
 		return report.fail("Вырожденная матрица DAE · "+label)
+	if spool:
+		floats_left=mini(24000000,pack.job.budget/6)
+		if not pack.job.headroom(8388608): return report.fail("Не хватает свободной памяти для сетки DAE.")
 	var data:=child(geo,"mesh")
 	var sources:={}
 	for src in each(data,"source"):
@@ -219,7 +239,9 @@ func mesh_copy(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary)
 			if attr(input,"semantic")!="POSITION": continue
 			var key:=attr(input,"source").trim_prefix("#")
 			if sources.has(key): sources[attr(verts,"id")]=sources[key]
+	var after_sources:=floats_left
 	for block in data.get("children",[]):
+		if spool: floats_left=after_sources
 		if block.tag not in ["triangles","polylist"]: continue
 		var symbol:=attr(block,"material")
 		var key:String=bindings.get(symbol,symbol)
