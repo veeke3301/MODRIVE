@@ -21,6 +21,7 @@ func run() -> void:
 	await test_import_pipeline(dir)
 	await test_native(dir)
 	await test_vehicle_config(dir)
+	test_corsa(dir)
 	var store := Store.new(dir.path_join("mods"))
 	for file in ["stride.glb","bad_ref.glb","wrong_scene.glb","broken.glb","url.glb","loop.glb","bad_id.zip","oversize.zip","bad_dep.zip","bad_manifest.zip","missing_model.zip","traversal.zip","invalid.zip","duplicate.zip","foreign.zip"]:
 		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,file+" should fail")
@@ -322,4 +323,26 @@ func test_vehicle_config(dir:String) -> void:
 			expect(sound and sound.loop_end==4 and sound.mix_rate==44100 and sound.data.decode_s16(2)<0 and sound.data.decode_s16(4)>0,"float WAV to PCM16")
 		else:
 			expect(not car.has_meta("driver_position") and not car.has_meta("engine_loop"),"no script evaluation and no external sound")
+		car.free()
+
+func test_corsa(dir:String) -> void:
+	var store:=Store.new(dir.path_join("corsa"))
+	for file in ["ac_many.zip","ac_bad_path.zip"]:
+		expect(not store.install(dir.path_join(file),"car") and store.last_report.error,"reject ambiguous or invalid car path "+file)
+	var cases:={"ac_skin.zip":8,"ac_manyskins.zip":1,"ac_external.zip":32}
+	for file in cases:
+		var id:=store.install(dir.path_join(file),"car")
+		var info:=store.last_report.describe()
+		expect(id!="","AC layout "+file+" "+info)
+		if not id: continue
+		store.scan()
+		var car:=store.load_mod(id)
+		expect(car!=null,"KN5 reload "+file)
+		if not car: continue
+		var m=car.get_child(0).get_child(0).get_active_material(0)
+		expect(m.albedo_texture and m.albedo_texture.get_width()==cases[file],"AC texture priority "+file)
+		if file=="ac_skin.zip":
+			expect(store.catalog[id].name=="Workshop Touring" and "Окраска" in info,"car metadata and skin")
+			expect(car.get_meta("driver_position",Vector3.ZERO).is_equal_approx(Vector3(-.25,1.08,.05)),"INI remains relative to car, not LOD")
+		if file=="ac_manyskins.zip": expect("Несколько вариантов" in info,"warn on ambiguous skin")
 		car.free()

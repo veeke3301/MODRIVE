@@ -2,6 +2,7 @@ extends RefCounted
 const Archive = preload("res://mods/zip_stream.gd")
 const Job = preload("res://mods/import_job.gd")
 var zip
+var corsa:=preload("res://mods/corsa_package.gd").new()
 var path := ""
 var manifest:Dictionary
 var names:Array[String] = []
@@ -71,7 +72,7 @@ func open(file:String, kind:String, diagnostics, label:="", task=null, known_id:
 		if not job.fingerprint: job.fingerprint=FileAccess.get_sha256(file)
 		if not job.fingerprint: return report.fail("Не удалось прочитать файл.")
 		id=source+"_"+kind+"_"+job.fingerprint.left(20)
-	var title := label.left(56).strip_edges()
+	var title := corsa.title if corsa.title else label.left(56).strip_edges()
 	if not title or title.is_valid_int() or title.begins_with("msf:"): title=models[0].get_file().get_basename().left(56)
 	manifest={"schema":1,"id":id,"version":"1.0","type":kind,"name":title,"model":models[0],"dependencies":[],"materials":{}}
 	return validate(report)
@@ -88,34 +89,11 @@ func select_models(kind:String) -> bool:
 		if ext=="jbeam" or ("/vehicles/" in ("/"+low)): beam=true
 		if low.ends_with("ui_car.json") or "/content/cars/" in ("/"+low) or low.get_file()=="lods.ini": ac=true
 		if ext not in groups: continue
-		if low.get_file() in ["collider.kn5","driver.kn5"] or "/lods/" in ("/"+low): continue
+		if low.get_file() in ["collider.kn5","driver.kn5"]: continue
 		if ("/levels/" in ("/"+low) or "/content/tracks/" in ("/"+low)) and ext!="glb": continue
 		groups[ext].append(name)
 	if groups.kn5 and (ac or not groups.dae):
-		var main := ""
-		for name in names:
-			if name.get_file().to_lower()!="lods.ini": continue
-			var section := ""
-			for line in bytes(name,262144).get_string_from_utf8().trim_prefix("\ufeff").split("\n"):
-				var s:=line.get_slice(";",0).strip_edges()
-				if s.begins_with("["): section=s.to_upper()
-				if section=="[LOD_0]" and s.get_slice("=",0).strip_edges().to_upper()=="FILE":
-					main=s.get_slice("=",1).strip_edges().replace("\\","/").get_file().to_lower()
-			break
-		var best := -1
-		var chosen := ""
-		for file in groups.kn5:
-			var low:String=file.to_lower()
-			var exact:bool=low.get_file()==main or low.get_file().get_basename()==low.get_base_dir().get_file()
-			var score:int=byte_size(file)
-			if exact: score+=1<<40
-			if main and low.get_file()==main: score+=1<<41
-			if score>best:
-				best=score
-				chosen=file
-		models.append(chosen)
-		if main and chosen.get_file().to_lower()!=main: report.warn("Нет LOD_0 · "+main)
-		if groups.kn5.size()>1: report.warn("Основная модель · "+chosen.get_file())
+		if not corsa.choose(self,groups.kn5): return false
 	elif groups.dae:
 		for file in groups.dae:
 			var rel:=("/"+String(file).to_lower()).split("/vehicles/")
@@ -137,17 +115,7 @@ func select_models(kind:String) -> bool:
 
 func driver_position():
 	if not native or not zip or models[0].get_extension().to_lower()!="kn5": return null
-	var config:String=lookup.get(models[0].get_base_dir().path_join("data/car.ini").to_lower(),"")
-	if not config or byte_size(config)>262144: return null
-	for line in bytes(config,262144).get_string_from_utf8().split("\n"):
-		if line.get_slice("=",0).strip_edges().to_upper()!="DRIVEREYES": continue
-		var xyz:=line.get_slice("=",1).get_slice(";",0).split(",")
-		if xyz.size()!=3: break
-		for i in 3:
-			xyz[i]=xyz[i].strip_edges()
-			if not xyz[i].is_valid_float() or absf(xyz[i].to_float())>12: return null
-		return Vector3(xyz[0].to_float(),xyz[1].to_float(),-xyz[2].to_float())
-	return null
+	return corsa.eyes(self)
 
 func byte_size(name:String) -> int:
 	if not zip: return FileAccess.get_size(path)

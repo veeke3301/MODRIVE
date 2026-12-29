@@ -255,3 +255,18 @@ def mock_beam(rejected):
 
 package('configured.zip',mock_beam(False))
 package('unavailable_optional.zip',mock_beam(True))
+
+# Distinguish the referenced KN5 from an identically named file outside lods/.
+layout = {
+    vehicle+'DATA/LODS.INI':'\ufeff[ LOD_0 ]\n FILE = "Lods\\HIGH.kn5" ; main',
+    vehicle+'DATA/car.ini':'[GRAPHICS]\nDRIVEREYES=-.25,1.08,-.05',
+    vehicle+'UI/ui_car.json':json.dumps({'name':'Workshop Touring'}),
+    vehicle+'lods/high.KN5':kn5(),vehicle+'high.kn5':bytes(65536),
+    vehicle+'skins/red/paint.png':png(4),vehicle+'skins/Default/PAINT.PNG':png(8)}
+package('ac_skin.zip',layout)
+package('ac_many.zip',{**layout, 'export/content/cars/second/second.kn5':kn5()})
+package('ac_bad_path.zip',{**layout, vehicle+'DATA/LODS.INI':'[LOD_0]\nFILE=../other.kn5'})
+package('ac_manyskins.zip',{k:v for k,v in {**layout,vehicle+'skins/blue/paint.png':png(16)}.items()
+                           if 'Default' not in k})
+package('ac_external.zip',{vehicle+'main.kn5':kn5().replace(b'paint.png',b'other.png',1),
+                           vehicle+'texture/paint.png':png(32)})

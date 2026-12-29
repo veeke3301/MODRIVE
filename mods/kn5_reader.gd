@@ -90,12 +90,21 @@ func read(source, output) -> bool:
 func resolve(m:Dictionary) -> Dictionary:
 	for slot in m.maps:
 		var key:String=m.maps[slot]
-		if builder.textures.has(key):
-			m[slot]=builder.textures[key]
-		elif images.has(key):
+		var entry:String=pack.corsa.texture(pack,key,images.has(key))
+		if entry and pack.byte_size(entry)<=pack.job.budget:
+			var external:="zip:"+entry
+			if not builder.textures.has(external): builder.image(external,pack.bytes(entry))
+			if builder.textures[external]>=0:
+				m[slot]=builder.textures[external]
+				if pack.corsa.skin and entry.to_lower().begins_with(pack.corsa.skin):
+					report.warn("Окраска из ZIP · "+pack.corsa.skin)
+				continue
+		var embedded:="kn5:"+key
+		if images.has(key):
 			var span:Vector2i=images[key]
-			m[slot]=builder.image(key,data.slice(span.x,span.y))
-		else: report.warn("Нет встроенной текстуры KN5 · "+key)
+			if not builder.textures.has(embedded): builder.image(embedded,data.slice(span.x,span.y))
+			m[slot]=builder.textures[embedded]
+		else: report.warn("Нет текстуры KN5 · "+key)
 	m.maps.clear()
 	return m
 
