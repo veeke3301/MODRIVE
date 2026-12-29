@@ -92,8 +92,14 @@ func open(file:String, src:FileAccess, task, diagnostics) -> bool:
 			return report.fail("Заголовки ZIP не совпадают · "+name)
 		var start := pos+30+n+local.decode_u16(28)
 		if start>offset-packed: return report.fail("Неполный файл ZIP · "+name)
-		if not flags&8 and (local.decode_u32(14)!=h.decode_u32(16) or local.decode_u32(18) not in [packed,U32] or local.decode_u32(22) not in [expanded,U32]):
-			return report.fail("Разные размеры или CRC в ZIP · "+name)
+		# Bit 3 permits placeholders until the data descriptor. Otherwise
+		# 0xffffffff refers to a ZIP64 field, never an unchecked wildcard.
+		if not (flags&8):
+			var sizes := [local.decode_u32(22),local.decode_u32(18)]
+			if U32 in sizes and not extend_sizes(src.get_buffer(local.decode_u16(28)),sizes):
+				return report.fail("Повреждены размеры локального заголовка ZIP64 · "+name)
+			if local.decode_u32(14)!=h.decode_u32(16) or sizes[0]!=expanded or sizes[1]!=packed:
+				return report.fail("Разные размеры или CRC в ZIP · "+name)
 		regions.append([pos,start+packed])
 		entries[name]={"start":start,"bytes":packed,"size":expanded,"method":method,"crc":h.decode_u32(16)}
 		names.append(name)
@@ -114,7 +120,7 @@ static func extend_sizes(extra:PackedByteArray, values:Array) -> bool:
 		if end>extra.size(): return false
 		p+=4
 		if tag==1:
-			for i in 3:
+			for i in values.size():
 				if values[i]!=U32: continue
 				if p+8>end: return false
 				values[i]=extra.decode_u64(p)
