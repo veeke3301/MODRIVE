@@ -35,5 +35,19 @@ func _init() -> void:
 		# Corrupt the tag, field length, uncompressed or compressed size.
 		data[extra + offset] ^= 1
 		check(data,false,"corrupt ZIP64 field +%d" % offset)
+	for count in [128,129]:
+		var scan:=preload("res://mods/discovery.gd").new()
+		scan.path="res://project.godot"
+		scan.task=Job.new()
+		scan.report=Report.new()
+		scan.zip={"names":["vehicles/test/car.dae"]}
+		for i in count: scan.zip.names.append("vehicles/test/stock %d.pc"%i)
+		scan.index_archive()
+		checks+=1
+		var ok:bool=scan.items.size()==128 and not scan.report.error
+		if count>128: ok=scan.items.is_empty() and scan.report.error.contains("128")
+		if not ok:
+			failures+=1
+			print("FAIL variant limit ",count)
 	print(checks," checks, ",failures," failures")
 	quit(1 if failures else 0)

@@ -186,6 +186,10 @@ func index_archive() -> void:
 		var car:=text(info.get("Name",info.get("name")),folder.trim_suffix("/").get_file() if folder else title)
 		var configs:Array=beam[folder].pcs
 		if configs.is_empty(): configs.append("")
+		# Reject before sorting stock variants or reading their metadata.
+		if configs.size()>LIMIT-items.size():
+			report.fail("В одном выборе допускается до %d позиций." % LIMIT)
+			return
 		# Preserve archive order except for readily recognisable stock variants.
 		var first:=[]
 		for pc in configs:
