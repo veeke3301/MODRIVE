@@ -1,5 +1,7 @@
 extends RefCounted
 ## Compact COLLADA scene reader. Each document is discarded before reading the next one.
+const CarParts=preload("res://mods/car_loader.gd")
+const BEAM_AXES=Basis(Vector3.LEFT,Vector3.BACK,Vector3.UP)
 var pack
 var builder
 var report
@@ -163,7 +165,7 @@ func convert_document() -> bool:
 	var unit:=attr(child(asset,"unit"),"meter","1").to_float()
 	if not is_finite(unit) or unit<=0 or unit>1000: return report.fail("Неизвестный масштаб DAE · "+file)
 	match value(asset,"up_axis"):
-		"Z_UP": basis.basis=Basis(Vector3.LEFT,Vector3.BACK,Vector3.UP)
+		"Z_UP": basis.basis=BEAM_AXES
 		"X_UP": basis.basis=Basis(Vector3.UP,Vector3.LEFT,Vector3.BACK)
 		"Y_UP","": pass
 		_: return report.fail("Неизвестная вертикальная ось DAE · "+file)
@@ -223,10 +225,11 @@ func read_effect(profile:Dictionary) -> Dictionary:
 		break
 	return out
 
-func visit(n:Dictionary, pose:Transform3D,depth:=0) -> bool:
+func visit(n:Dictionary, pose:Transform3D,depth:=0,cabin:=false) -> bool:
 	visits+=1
 	if depth>80 or visits>30000: return report.fail("Превышена сложность иерархии DAE.")
 	if pack.job.cancelled(): return false
+	if "vehicle" in config and CarParts.cabin(attr(n,"name",attr(n,"id"))): cabin=true
 	for op in n.children:
 		if op.tag not in ["matrix","translate","scale","rotate"]: continue
 		var v:=numbers(op)
@@ -257,28 +260,32 @@ func visit(n:Dictionary, pose:Transform3D,depth:=0) -> bool:
 					if channel.is_valid_int() and channel.to_int()>=0: uv_set=channel.to_int()
 					break
 			bindings[attr(m,"symbol")]=[target,uv_set]
-		if not mesh(geometry[id],label,pose,bindings): return false
+		if not mesh(geometry[id],label,pose,bindings,cabin or CarParts.cabin(mesh_name)): return false
 	for nested in each(n,"node"):
-		if not visit(nested,pose,depth+1): return false
+		if not visit(nested,pose,depth+1,cabin): return false
 	for ref in each(n,"instance_node"):
 		var url:=attr(ref,"url")
 		var key:=url.trim_prefix("#")
 		if not url.begins_with("#") or not library_nodes.has(key) or active_nodes.has(key):
 			return report.fail("Не найдена или зациклена локальная ссылка DAE · "+key.left(80))
 		active_nodes[key]=true
-		if not visit(library_nodes[key],pose,depth+1): return false
+		if not visit(library_nodes[key],pose,depth+1,cabin): return false
 		active_nodes.erase(key)
 	return true
 
-func mesh(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary) -> bool:
-	# JBeam translations are already in metres, including on centimetre DAE exports.
+func mesh(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary,cabin:=false) -> bool:
 	if not "vehicle" in config: return mesh_copy(geo,label,pose,bindings)
 	var copies:Array=config.transforms.get(label.to_lower(),[])
-	if not copies: return mesh_copy(geo,config.vehicle.label(label,0,label),pose,bindings)
-	var axes:=Transform3D(basis.basis.orthonormalized(),Vector3.ZERO)
+	# Preserve the role of a parent group in the flattened GLB without
+	# changing the lookup key for the flexbody or its wheel groups.
+	var display:=label.left(90)+"_interior" if cabin and not CarParts.cabin(label) else label
+	if not copies: return mesh_copy(geo,config.vehicle.label(label,0,display),pose,bindings)
+	# Flexbody offsets use BeamNG metres and Z-up, regardless of how the
+	# author exported the mesh itself. This also matches camerasInternal.
+	var axes:=Transform3D(BEAM_AXES,Vector3.ZERO)
 	for i in copies.size():
 		var offset:Transform3D=copies[i]
-		var instance_name:=label if copies.size()==1 else label+"_"+str(i)
+		var instance_name:=display if copies.size()==1 else display+"_"+str(i)
 		if not mesh_copy(geo,config.vehicle.label(label,i,instance_name),axes*offset*axes.inverse()*pose,bindings): return false
 	return true
 

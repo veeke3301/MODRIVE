@@ -126,15 +126,16 @@ func test_bound_texture(base:String) -> void:
 <technique><lambert><diffuse><texture texture="sampler" texcoord="fabricUV"/></diffuse></lambert></technique>
 </profile_COMMON></effect></library_effects>
 <library_materials><material id="seat"><instance_effect url="#fx"/></material></library_materials>
-<library_visual_scenes><visual_scene><node name="interior"><instance_geometry url="#g">
+<library_visual_scenes><visual_scene><node name="interior"><node name="seat"><instance_geometry url="#g">
 <bind_material><technique_common><instance_material symbol="panel" target="#seat">
 <bind_vertex_input semantic="fabricUV" input_semantic="TEXCOORD" input_set="1"/>
-</instance_material></technique_common></bind_material></instance_geometry></node></visual_scene></library_visual_scenes>
+</instance_material></technique_common></bind_material></instance_geometry></node></node></visual_scene></library_visual_scenes>
 </COLLADA>""")
 	var path:=base+"/wrapped.zip"
 	var zip:=ZIPPacker.new()
 	zip.open(path)
 	put(zip,"Release/vehicles/sample/car.dae",xml)
+	put(zip,"Release/vehicles/sample/seat.jbeam",'{"seat":{"slotType":"main","flexbodies":[["seat",[],{"pos":{"x":1,"y":2,"z":3}}]]}}')
 	var img:=Image.create_empty(4,4,false,Image.FORMAT_RGBA8)
 	for folder in ["common","sample"]:
 		img.fill(Color.RED if folder=="common" else Color.GREEN)
@@ -157,6 +158,15 @@ func test_bound_texture(base:String) -> void:
 		var attrs:Dictionary=writer.doc.meshes[0].primitives[0].attributes
 		var view:Dictionary=writer.doc.bufferViews[writer.doc.accessors[attrs.TEXCOORD_0].bufferView]
 		expect(writer.binary.decode_float(view.byteOffset+8)==1.0,"bind_vertex_input selects set 1 for the seat fabric")
+		var pview:Dictionary=writer.doc.bufferViews[writer.doc.accessors[attrs.POSITION].bufferView]
+		var origin:=writer.binary.slice(pview.byteOffset,pview.byteOffset+12).to_float32_array()
+		expect(origin==PackedFloat32Array([-1,3,2]),"Z-up JBeam position on a Y-up DAE mesh")
+		var store:=preload("res://mods/mod_store.gd").new(base+"/garage")
+		var id:=store.install(path,"car")
+		var car:=store.load_mod(id) if id else null
+		expect(car!=null and car.has_meta("integrated_cabin"),"preserve DAE interior group through the GLB cache")
+		if car: car.free()
+		store.shutdown()
 	DirAccess.remove_absolute(path)
 
 func test_beam(base:String) -> void:
