@@ -8,6 +8,7 @@ const Report=preload("res://mods/mod_diagnostics.gd")
 const EngineSample=preload("res://mods/engine_sample.gd")
 var checks:=0
 var failures:=0
+var last_error:=""
 
 func expect(ok:bool,label:String) -> void:
 	checks+=1
@@ -37,6 +38,7 @@ func dae(body:String) -> String:
 """+body+"</mesh></geometry></library_geometries></COLLADA>"
 
 func convert_dae(path:String,xml:String,budget:=85) -> Builder:
+	last_error=""
 	var out:=FileAccess.open(path,FileAccess.WRITE)
 	out.store_string(xml)
 	out.close()
@@ -45,12 +47,14 @@ func convert_dae(path:String,xml:String,budget:=85) -> Builder:
 	var job:=Pack.Job.new()
 	job.budget=budget*1048576
 	if not pack.open(path,"car",diag,path,job):
-		print(diag.describe())
+		last_error=diag.describe()
+		print(last_error)
 		return null
 	var writer:=Builder.new(pack)
 	var config:=Beam.new()
 	if not config.read(pack,writer) or not Dae.new().read(pack,writer,config,pack.models[0]):
-		print(diag.describe())
+		last_error=diag.describe()
+		print(last_error)
 		return null
 	return writer
 
@@ -89,6 +93,25 @@ func test_dae(base:String) -> void:
 	var streamed:=convert_dae(base+"/large.dae",big)
 	expect(streamed!=null and writer!=null and streamed.binary==writer.binary,"large XML preserves identical geometry")
 	expect(convert_dae(base+"/broken.dae",dae('<triangles count="1">'+inputs+'<p>0 1 x</p></triangles>'))==null,"reject malformed integer index")
+
+func test_dae_markup(base:String) -> void:
+	var xml:=dae('<triangles count="1"><input semantic="VERTEX" source="#v"/><p>0 1 3</p></triangles>')
+	var writer:=convert_dae(base+"/plain.dae",xml)
+	var marked:=xml.replace("Y_UP","<![CDATA[Y_UP]]>").replace("0 0 0 2 0 0","0 0 0 2<!-- split token -->.0 0 0").replace("<p>0 1 3</p>","<p>0 <![CDATA[1 3]]></p>")
+	var small:=convert_dae(base+"/marked.dae",marked)
+	expect(small!=null and writer!=null and small.binary==writer.binary,"inline CDATA and comments inside numeric tokens")
+	# Place the first closing ']' at the end of one physical disk chunk.
+	var prefix:=marked.get_slice("<![CDATA[1 3]]>",0)+"<![CDATA[1 3"
+	var pad:=256*1024-1-prefix.to_utf8_buffer().size()
+	var large:=marked.replace("<![CDATA[1 3]]>","<![CDATA["+" ".repeat(pad)+"1 3]]>")
+	large=large.replace("</p>","<!--"+"<p> 999 </p>".repeat(720000)+"--></p>")
+	var streamed:=convert_dae(base+"/marked-large.dae",large)
+	expect(streamed!=null and writer!=null and streamed.binary==writer.binary,"bounded comment and CDATA across disk chunks")
+	var unsafe:='<!DOCTYPE COLLADA SYSTEM "bad">'
+	expect(convert_dae(base+"/external.dae",xml.replace("<COLLADA",unsafe+"<COLLADA"))==null and "объявление" in last_error,"reject external DTD even when parser reports a comment")
+	expect(convert_dae(base+"/external-large.dae",large.replace("<COLLADA",unsafe+"<COLLADA"))==null and "байт" in last_error,"stream reports byte offset of rejected DTD")
+	expect(convert_dae(base+"/wrong-tag.dae",xml.replace("</p>","</q>"))==null and "строка" in last_error and "</p>" in last_error,"name the mismatched tag and source line")
+	expect(convert_dae(base+"/truncated.dae",large.left(large.length()-3))==null and "байт" in last_error,"stream diagnoses truncated markup")
 
 func test_beam(base:String) -> void:
 	var path:=base+"/slots.zip"
@@ -149,6 +172,7 @@ func _init() -> void:
 	var base:="user://stage2-vehicle-"+str(Time.get_ticks_usec())
 	DirAccess.make_dir_recursive_absolute(base)
 	test_dae(base)
+	test_dae_markup(base)
 	test_beam(base)
 	test_audio(base)
 	print("stage2 vehicle: ",checks," checks, ",failures," failures")

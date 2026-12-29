@@ -19,6 +19,12 @@ var library_nodes:={}
 var active_nodes:={}
 var visits:=0
 
+func invalid_xml(xml:XMLParser,reason:String) -> Dictionary:
+	# A compact index has different line breaks from its source document.
+	var location:="строка индекса" if spool else "строка"
+	parse_error="%s %d · %s" % [location,xml.get_current_line()+1,reason]
+	return {}
+
 func parse(data:PackedByteArray) -> Dictionary:
 	var xml:=XMLParser.new()
 	# XMLParser can report the last closing tag twice after a terminal CRLF.
@@ -30,9 +36,10 @@ func parse(data:PackedByteArray) -> Dictionary:
 	while true:
 		var result:=xml.read()
 		if result==ERR_FILE_EOF: break
-		if result!=OK or stack.size()>80 or xml_count>120000 or pack.job.cancelled():
-			parse_error="строка "+str(xml.get_current_line()+1)+" · XML "+error_string(result)
-			return {}
+		if result!=OK: return invalid_xml(xml,error_string(result))
+		if pack.job.cancelled(): return invalid_xml(xml,"Импорт отменён")
+		if stack.size()>80: return invalid_xml(xml,"Вложенность больше 80")
+		if xml_count>120000: return invalid_xml(xml,"Больше 120000 узлов")
 		var top:Dictionary=stack.back()
 		match xml.get_node_type():
 			XMLParser.NODE_ELEMENT:
@@ -40,30 +47,40 @@ func parse(data:PackedByteArray) -> Dictionary:
 				var tag:=xml.get_node_name().get_slice(":",xml.get_node_name().count(":"))
 				var n:={"tag":tag,"attr":{},"children":[],"text":""}
 				if spool and tag in ["p","float_array","vcount"]:
-					if spool.cursor>=spool.ranges.size(): return {}
+					if spool.cursor>=spool.ranges.size(): return invalid_xml(xml,"Нет диапазона для "+tag)
 					n["span"]=spool.ranges[spool.cursor]
 					spool.cursor+=1
-				if xml.get_attribute_count()>48: return {}
+				if xml.get_attribute_count()>48: return invalid_xml(xml,"Больше 48 атрибутов")
 				for a in xml.get_attribute_count():
 					var value:=xml.get_attribute_value(a)
-					if value.length()>2048: return {}
+					if value.length()>2048: return invalid_xml(xml,"Слишком длинный атрибут")
 					n.attr[xml.get_attribute_name(a)]=value
 				top.children.append(n)
 				if not xml.is_empty(): stack.append(n)
 			XMLParser.NODE_ELEMENT_END:
-				if stack.size()==1 or xml.get_node_name().get_slice(":",xml.get_node_name().count(":"))!=top.tag: return {}
+				if stack.size()==1: return invalid_xml(xml,"Лишний закрывающий тег")
+				if xml.get_node_name().get_slice(":",xml.get_node_name().count(":"))!=top.tag:
+					return invalid_xml(xml,"Ожидался тег </"+top.tag.left(64)+">")
+				if top.has("pieces"):
+					top["values_array"]=parse_numbers("".join(top.pieces),top.tag in ["p","vcount"])
+					top.erase("pieces")
+					if report.error: return {}
 				stack.pop_back()
 			XMLParser.NODE_TEXT, XMLParser.NODE_CDATA:
-				if stack.size()>1 and top.tag in ["float_array","p","vcount"]:
-					var part:=parse_numbers(xml.get_node_data(),top.tag in ["p","vcount"])
-					if report.error: return {}
-					if top.has("values_array"): top.values_array.append_array(part)
-					else: top["values_array"]=part
-				elif stack.size()>1 and top.tag in ["matrix","translate","rotate","scale","up_axis","color","init_from","source"]:
-					top.text+=xml.get_node_data()
-			XMLParser.NODE_UNKNOWN:
-				if "DOCTYPE" in xml.get_node_name().to_upper() or "ENTITY" in xml.get_node_name().to_upper(): return {}
-	if stack.size()!=1 or stack[0].children.size()!=1: return {}
+				if stack.size()==1: continue
+				# Godot exposes CDATA as a node name, not node data. Join
+				# fragments before parsing numbers split by comments.
+				var text:=xml.get_node_data() if xml.get_node_type()==XMLParser.NODE_TEXT else xml.get_node_name()
+				if top.tag in ["float_array","p","vcount"]:
+					if not top.has("pieces"): top["pieces"]=PackedStringArray()
+					top.pieces.append(text)
+				elif top.tag in ["matrix","translate","rotate","scale","up_axis","color","init_from","source","float","ref"]:
+					top.text+=text
+			XMLParser.NODE_UNKNOWN, XMLParser.NODE_COMMENT:
+				# Godot 4.8 reports DOCTYPE as a comment too.
+				var name:=xml.get_node_name().left(16).to_upper()
+				if name.begins_with("DOCTYPE") or name.begins_with("ENTITY"): return invalid_xml(xml,"Запрещённое объявление XML")
+	if stack.size()!=1 or stack[0].children.size()!=1: return invalid_xml(xml,"Незакрытый тег или ошибка корневого элемента")
 	return stack[0].children[0]
 
 func child(n:Dictionary, tag:String) -> Dictionary:
@@ -140,7 +157,7 @@ func convert_document() -> bool:
 	if raw.is_empty(): return report.fail("Не удалось прочитать структуру DAE · "+file)
 	var root:=parse(raw)
 	raw=PackedByteArray()
-	if spool and spool.cursor!=spool.ranges.size(): return report.fail("Повреждён индекс DAE · "+file)
+	if root and spool and spool.cursor!=spool.ranges.size(): return report.fail("Повреждён индекс DAE · "+file)
 	if root.get("tag")!="COLLADA": return report.fail("Неверный или слишком сложный XML COLLADA · "+file+(" · "+parse_error if parse_error else ""))
 	var asset:=child(root,"asset")
 	var unit:=attr(child(asset,"unit"),"meter","1").to_float()
