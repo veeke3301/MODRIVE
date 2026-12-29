@@ -87,3 +87,9 @@
 ```sh
 XDG_DATA_HOME="$(mktemp -d)" MODRIVE_REVIEW=1 MODRIVE_TEST_MIB=85 godot --headless --script tests/check_import.gd -- /absolute/path/car.zip
 ```
+
+### Уровни BeamNG.drive в рабочей ветке
+
+В папке levels/&lt;имя&gt;/ сначала проверяются признаки уровня. Отдельные модели окружения не считаются машинами. Доступны чтение метаданных и диагностическая проверка tests/check_level.gd. В загрузчике игры пока явно возвращается сообщение о незавершённой поддержке уровня. Методы работы с карточками, переустановкой и удалением из предыдущего раздела пока доступны в коде и тестах. Интерфейс их ещё не вызывает.
+
+Для разработки использованы спецификации [terrain](https://documentation.beamng.com/modding/levels/level_formats/terrain/), [items.level.json](https://documentation.beamng.com/modding/levels/level_formats/items/), [DecalRoad](https://documentation.beamng.com/modding/levels/level_classes/decalorad/), [MeshRoad](https://documentation.beamng.com/modding/levels/level_classes/meshroad/) и [SpawnSphere](https://documentation.beamng.com/modding/levels/level_classes/spawn/). Проверенный TER v8 содержит дополнительный блок перед именами материалов. Не переносить смещение версии 8 на версию 9. Старые описания материалов обрабатываются только как текст с полями имени и относительного пути к текстуре.

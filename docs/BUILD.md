@@ -92,3 +92,21 @@ adb install build/MODRIVE-0.0.3-alpha-arm64.apk
 ## Перед стабильным выпуском
 
 Проверьте установку и запуск на нескольких физических ARM64-устройствах, корректность вырезов экрана, системный выбор файла, большие модели, паузу в фоне, температуру и длительные заезды. Сделайте резервную копию постоянного ключа выпуска у владельца проекта. Отдельно проверьте доступную память и драйверы Vulkan и GLES.
+
+## Повторение проверок рабочей ветки 0.0.4
+
+В корне свежей main с Godot 4.8 Standard выполните команды ниже. Укажите абсолютные пути к своим локальным файлам. Каталог для данных тестов должен быть новым при каждом запуске.
+
+```bash
+bash tools/test.sh
+work="$(mktemp -d)"
+export XDG_DATA_HOME="$work/data"
+python3 tests/fixtures.py "$work"
+godot --headless --fixed-fps 60 --script tests/road_test.gd -- "$work"
+python3 tests/large_dae.py
+MODRIVE_TEST_MIB=85 MODRIVE_REVIEW=1 godot --headless --script tests/check_import.gd -- /path/v10_beast.zip
+MODRIVE_TEST_MIB=85 godot --headless --script tests/check_import.gd -- /path/mercedes_g_class_g65_amg.zip
+godot --headless --script tests/check_level.gd -- /path/Desert_Highway.zip
+```
+
+Последняя команда разбирает индекс и примеры материалов. Заезд на TER предстоит реализовать. Локальные тесты используют временные копии файлов. После работы можно удалить созданный тестовый каталог, сохранив оригиналы. Для сборки применяйте инструкции Android выше. Не повышайте VERSION до готовности к публикации, изменение VERSION запускает выпуск.

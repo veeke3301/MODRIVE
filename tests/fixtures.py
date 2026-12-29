@@ -339,3 +339,7 @@ package('collection.zip',{
     'desert_highway.glb':desert, 'cabin.glb':cabin})
 package('bundle.zip', {a+'/'+b:c for a in ('seat','field') for b,c in
         [(x.filename,zipfile.ZipFile(OUT/(a+'.zip')).read(x)) for x in zipfile.ZipFile(OUT/(a+'.zip')).infolist()]})
+
+# Level metadata alone must never produce an installed vehicle or an empty world.
+package('unbuilt_level.zip', {'outer/levels/prairie/info.json':'{"title":"Prairie"}',
+                               'outer/levels/prairie/art/props/sign.dae':dae(['sign'], .7,1.2)})

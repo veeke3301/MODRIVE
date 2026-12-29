@@ -443,3 +443,9 @@ func test_collection(dir:String) -> void:
 	store.discard()
 	expect(not await store.inspect(dir.path_join("traversal.zip"),self),"scan rejects unsafe zip")
 	store.discard()
+	var level_zip:=dir.path_join("unbuilt_level.zip")
+	var levels:=await store.inspect(level_zip,self)
+	expect(levels.size()==1 and levels[0].kind=="map" and levels[0].ext=="level","level priority over DAE props")
+	for kind in ["car","map"]:
+		expect(not store.install(level_zip,kind) and "Карта BeamNG.drive" in store.last_report.error,"no misleading car import for "+kind)
+	store.discard()

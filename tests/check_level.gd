@@ -37,6 +37,14 @@ func run():
 			ok=ok and not report.error
 		print(report.describe())
 		break
+	# Until the runtime exists, legacy selection must explicitly diagnose a level.
+	if ok:
+		var old:=Store.Pack.new()
+		var diag:=Store.Report.new()
+		var task:=Store.Job.new()
+		task.fingerprint=cards[0].sha
+		ok=old.open(cards[0].source,"map",diag,"",task) and old.manifest.type=="map" and old.choice.get("level",false)
+		print("legacy picker recognizes map=",ok)
 	if not ok: print("FAIL ",store.last_report.describe())
 	store.shutdown()
 	quit(0 if ok else 1)
