@@ -1,6 +1,6 @@
 # MODRIVE · реестр ресурсов
 
-## В составе 0.0.1 и 0.0.2 Alpha
+## В составе 0.0.1–0.0.3 Alpha
 
 | Компонент | Источник и размещение | Лицензия и уведомление |
 | --- | --- | --- |
@@ -16,6 +16,22 @@
 Для шрифтов указаны проекты из локальных текстов OFL. Точные ссылки на первоначальные загрузки TTF и история изменений в репозитории не зафиксированы. В APK от `f041ccb` проверено наличие всех трёх OFL.txt и THIRD_PARTY.txt.
 
 Тестовое купе, полигон и студия создаются кодом в [game/](game/). Значок и шейдеры лежат в [art/](art/) и [ui/](ui/). Внешние наборы машин, карт, HDRI и звуков в этой версии не заявлены. Пользовательские моды хранятся на устройстве и не входят в дистрибутив.
+
+## Локальные проверки 0.0.3 Alpha · 29 декабря 2026 года
+
+Внешние образцы из [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models) использованы только для проверки конвертации. Вариант каждого файла находится в `Models/<имя>/glTF-Binary/<имя>.glb`. Лицензии и авторы сверены по LICENSE.md и metadata.json каждого образца. Временная статическая форма создана в памяти. Исходные и сконвертированные модели в Git и APK не добавлялись. Стоимость 0 ₽.
+
+| Образец и условия | Авторы по metadata.json | Лицензии и обозначения |
+| --- | --- | --- |
+| [CesiumMilkTruck](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/CesiumMilkTruck/LICENSE.md) | Cesium (2017) | CC-BY-4.0, LicenseRef-LegalMark-Cesium |
+| [ToyCar](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/ToyCar/LICENSE.md) | Guido Odendahl (2020), Eric Chadwick (2020) | CC0-1.0 |
+| [CesiumMan](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/CesiumMan/LICENSE.md) | Cesium (2017) | CC-BY-4.0, LicenseRef-LegalMark-Cesium |
+| [RiggedFigure](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/RiggedFigure/LICENSE.md) | Cesium (2017) | CC-BY-4.0 |
+| [RiggedSimple](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/RiggedSimple/LICENSE.md) | Cesium (2017) | CC-BY-4.0 |
+| [AnimatedMorphCube](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/AnimatedMorphCube/LICENSE.md) | Microsoft (2017) | CC0-1.0 |
+| [Fox](https://github.com/KhronosGroup/glTF-Sample-Assets/blob/main/Models/Fox/LICENSE.md) | PixelMannen (2014), tomkranis (2014), @AsoboStudio and @scurest (2017) | CC0-1.0, CC-BY-4.0 |
+
+Архив G65 предоставлен владельцем для диагностики. Разрешение на распространение не предполагается. Архив, его файлы, скриншоты владельца и полученный из архива кэш не публикуются. В Android CI загружаются только собственные тестовые ZIP, созданные [генератором](tests/fixtures.py).
 
 ## Перед добавлением ресурса
 
