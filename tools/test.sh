@@ -9,10 +9,10 @@ godot --headless --import 2>&1 | tee "$tmp/import.log"
 godot --headless --script tests/test_mods.gd -- "$tmp" 2>&1 | tee "$tmp/tests.log"
 godot --headless --quit-after 4 2>&1 | tee "$tmp/boot.log"
 if grep -E 'SCRIPT ERROR:|^ERROR:|^FAIL ' "$tmp"/*.log; then exit 1; fi
-grep -q 'checks, 0 failures' "$tmp/tests.log"
-for suite in test_materials stage2_stream stage2_vehicle stage2_map; do
+grep -Eq '(^| )[1-9][0-9]* checks, 0 failures$' "$tmp/tests.log"
+for suite in test_materials stage2_stream stage2_vehicle stage2_map stage2_accessors stage2_zip terrain_buffers; do
   XDG_DATA_HOME="$tmp/$suite" godot --headless --fixed-fps 60 --script "tests/$suite.gd" 2>&1 | tee "$tmp/$suite.log"
-  grep -q 'checks, 0 failures' "$tmp/$suite.log"
+  grep -Eq '(^| )[1-9][0-9]* checks, 0 failures$' "$tmp/$suite.log"
 done
 XDG_DATA_HOME="$tmp/road" godot --headless --fixed-fps 60 --script tests/road_test.gd -- "$tmp" 2>&1 | tee "$tmp/road.log"
 grep -q 'Road failures 0' "$tmp/road.log"
