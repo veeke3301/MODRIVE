@@ -1,6 +1,6 @@
 extends RefCounted
 ## Only the application-owned copy and its exact, per-ID derivatives.
-const CACHE_REVISION := 8
+const CACHE_REVISION := 9
 const VARIANTS := [".v2.glb", ".preview.png", ".terrain"]
 
 static func related(base:String,id:String) -> Array:
