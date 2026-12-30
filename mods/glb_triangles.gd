@@ -29,11 +29,11 @@ func process(part:Dictionary,j:Dictionary,spans:Array,source) -> bool:
 		width={5121:1,5123:2,5125:4}[int(acc.componentType)]
 		stride=int(j.bufferViews[int(acc.bufferView)].get("byteStride",width))
 	visits+=count
-	if count<3 or visits>12000000: return report.fail("Недопустимый объём индексов GLB.")
+	if count<3 or visits>job.geometry_elements(): return report.fail("Недопустимый объём индексов GLB.")
 	if mode==4 and not width: return true
 	if mode!=4:
 		var maximum:=(count-2)*3
-		if maximum>remaining or maximum*4+extra.size()>job.budget/2 or j.accessors.size()>=9000 or j.bufferViews.size()>=9000:
+		if maximum>remaining or maximum*4+extra.size()>job.budget/2 or j.accessors.size()>=job.geometry_records() or j.bufferViews.size()>=job.geometry_records():
 			return report.fail("Недостаточно памяти для развёртки треугольников GLB.")
 	if source is RefCounted and width:
 		var length:=(count-1)*stride+width

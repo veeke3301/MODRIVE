@@ -7,7 +7,8 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-SIDE, PARTS = 224, 26
+# 13,467,060 accessor elements, over the former 12 million ceiling.
+SIDE, PARTS = 224, 30
 
 
 def u32(value):
@@ -51,5 +52,5 @@ with tempfile.TemporaryDirectory() as work:
         with archive.open('content/cars/dense/dense.kn5','w') as stream:
             construct(stream)
         print('KN5 bytes',archive.infolist()[0].file_size,flush=True)
-    subprocess.run(['godot','--headless','--script','tests/dense_geometry.gd','--',work],
+    subprocess.run(['godot','--headless','--script','tests/dense_geometry.gd','--',work,str(PARTS*(SIDE-1)**2*2)],
                    check=True, env={**os.environ,'XDG_DATA_HOME':work})

@@ -184,11 +184,23 @@ func material(m:Dictionary) -> int:
 func surface(label:String, pos:PackedVector3Array, normals:PackedVector3Array, uv:PackedVector2Array,
 		indices:PackedInt32Array, mat:Dictionary) -> bool:
 	if pack.job.cancelled(): return report.fail("Импорт отменён.")
-	elements+=pos.size()+normals.size()+uv.size()+indices.size()
-	if elements>12000000 or doc.meshes.size()>=2048 or binary.size()+pos.size()*32+indices.size()*4>pack.job.budget:
-		return report.fail("Модель превышает бюджет геометрии · "+label)
 	if pos.is_empty() or indices.is_empty() or indices.size()%3 or normals.size() not in [0,pos.size()] or uv.size() not in [0,pos.size()]:
 		return report.fail("Некорректная поверхность · "+label)
+	var job=pack.job
+	elements+=pos.size()+normals.size()+uv.size()+indices.size()
+	if elements>job.geometry_elements():
+		return report.fail("Элементы сетки · %d из %d · %s"%[elements,job.geometry_elements(),label])
+	if doc.meshes.size()>=job.geometry_parts():
+		return report.fail("Предел поверхностей · %d · %s"%[job.geometry_parts(),label])
+	# 65535 is reserved for primitive restart in unsigned short glTF.
+	# Each primitive has local indices, even in a multi-million vertex car.
+	var narrow:=pos.size()<=65535
+	var size:=(pos.size()+normals.size())*12+uv.size()*8+indices.size()*(2 if narrow else 4)
+	var required:=((binary.size()+3)&~3)+size
+	if required>job.budget:
+		return report.fail("Геометрия с текстурами · %s из %s · %s"%[String.humanize_size(required),String.humanize_size(job.budget),label])
+	if (size>=4194304 or doc.meshes.size()%32==0) and not job.headroom(required+size):
+		return report.fail("Мало ОЗУ для записи сетки · "+label)
 	var lo:=pos[0]
 	var hi:=lo
 	for i in pos.size():
@@ -196,15 +208,21 @@ func surface(label:String, pos:PackedVector3Array, normals:PackedVector3Array, u
 			return report.fail("Некорректные координаты · "+label)
 		lo=lo.min(pos[i])
 		hi=hi.max(pos[i])
-	for index in indices:
+	var encoded:=PackedByteArray()
+	if narrow and encoded.resize(indices.size()*2)!=OK: return report.fail("Мало ОЗУ для индексов · "+label)
+	for i in indices.size():
+		if i%16384==0 and job.cancelled(): return report.fail("Импорт отменён.")
+		var index:=indices[i]
 		if index<0 or index>=pos.size(): return report.fail("Индекс за границей сетки · "+label)
+		if narrow: encoded.encode_u16(i*2,index)
+	if not narrow: encoded=indices.to_byte_array()
 	var xyz:=accessor(pos.to_byte_array(),pos.size(),"VEC3")
 	doc.accessors[xyz]["min"]=[lo.x,lo.y,lo.z]
 	doc.accessors[xyz]["max"]=[hi.x,hi.y,hi.z]
 	var attrs:={"POSITION":xyz}
 	if normals: attrs["NORMAL"]=accessor(normals.to_byte_array(),normals.size(),"VEC3")
 	if uv: attrs["TEXCOORD_0"]=accessor(uv.to_byte_array(),uv.size(),"VEC2")
-	var part:={"attributes":attrs,"indices":accessor(indices.to_byte_array(),indices.size(),"SCALAR",5125),"material":material(mat)}
+	var part:={"attributes":attrs,"indices":accessor(encoded,indices.size(),"SCALAR",5123 if narrow else 5125),"material":material(mat)}
 	var name:=label.left(100).validate_node_name()
 	doc.scenes[0].nodes.append(doc.nodes.size())
 	doc.nodes.append({"mesh":doc.meshes.size(),"name":name})
@@ -224,6 +242,9 @@ func build() -> PackedByteArray:
 	while header.size()%4: header.append(32)
 	var size:=28+header.size()+binary.size()
 	if pack.job.cancelled(): return PackedByteArray()
+	if header.size()>pack.job.geometry_header():
+		report.fail("Слишком большой заголовок модели · "+String.humanize_size(header.size()))
+		return PackedByteArray()
 	if size>pack.job.budget or not pack.job.headroom(size):
 		report.fail("Недостаточно памяти для сконвертированной модели.")
 		return PackedByteArray()

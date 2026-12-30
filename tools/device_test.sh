@@ -136,7 +136,10 @@ launch_game() {
     # Check the Android framework reading on this 4 GiB AVD, without counting
     # swap or silently accepting the 85 MiB unknown-memory fallback.
     adb shell cat /proc/meminfo > "$out/meminfo.txt"
-    grep -oE 'MODRIVE_RAM source=[^ ]+ usable_mib=[0-9]+ budget_mib=[0-9]+' "$out/runtime.log" | tee "$out/memory.txt"
+    # Expose just the source and integers in the job summary, no logcat data.
+    sample=$(grep -oE 'MODRIVE_RAM source=[a-zA-Z]+ usable_mib=[0-9]+ budget_mib=[0-9]+' "$out/runtime.log" | tail -n 1 || true)
+    echo "::notice title=Memory on Android 15::${sample:-no memory sample}"
+    echo "$sample" > "$out/memory.txt"
     awk -F '[ =]' '/source=ActivityManager/ && $5 > 0 && $5 <= 4096 && $7 >= 8 && $7 <= 1024 && $7 < $5 {ok=1} END {exit !ok}' "$out/memory.txt"
   fi
   if grep -E "ANR in $package|Application Not Responding: $package" "$out/window.log" "$out/activities.log"; then exit 1; fi

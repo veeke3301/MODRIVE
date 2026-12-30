@@ -1,6 +1,5 @@
 extends RefCounted
 const CarParts=preload("res://mods/car_loader.gd")
-const MAX_ELEMENTS := 12000000
 const MEMORY_ERROR := "Недостаточно свободной ОЗУ для геометрии и текстур GLB. Закройте другие приложения и повторите импорт."
 
 func decode(data: PackedByteArray, report, textures) -> Variant:
@@ -73,8 +72,8 @@ func copy_geometry(node:Node, parent:Transform3D, root:Node3D, report, wheel:=""
 static func index_ok(n, count:int) -> bool:
 	return (n is int or n is float) and n >= 0 and n < count and int(n) == n
 
-static func fits_accessor(a:Dictionary,j:Dictionary,spans:Array) -> bool:
-	if not index_ok(a.get("bufferView"),spans.size()) or not index_ok(a.get("count"),MAX_ELEMENTS+1) or not a.count: return false
+static func fits_accessor(a:Dictionary,j:Dictionary,spans:Array,limit:int) -> bool:
+	if not index_ok(a.get("bufferView"),spans.size()) or not index_ok(a.get("count"),limit+1) or not a.count: return false
 	var width:int={5120:1,5121:1,5122:2,5123:2,5125:4,5126:4}.get(int(a.componentType),0) if index_ok(a.get("componentType"),5127) else 0
 	var components:int={"SCALAR":1,"VEC2":2,"VEC3":3,"VEC4":4,"MAT2":4,"MAT3":9,"MAT4":16}.get(a.get("type",""),0)
 	if not width or not components or a.has("sparse"): return false
@@ -213,12 +212,15 @@ func preflight(data, report, textures, plan:Dictionary) -> bool:
 	if data.size()<32 or data.decode_u32(0)!=0x46546c67 or data.decode_u32(4)!=2 or data.decode_u32(8)!=data.size() or data.decode_u32(16)!=0x4e4f534a:
 		return report.fail("Ожидается бинарный glTF 2.0 (.glb).")
 	var end:int=data.decode_u32(12)+20
-	if end>4194324 or end+8>data.size() or data.decode_u32(end+4)!=0x004e4942 or end+8+data.decode_u32(end)!=data.size():
+	if end>textures.job.geometry_header()+20 or end+8>data.size() or data.decode_u32(end+4)!=0x004e4942 or end+8+data.decode_u32(end)!=data.size():
 		return report.fail("В GLB нужен один встроенный блок BIN.")
 	var j = JSON.parse_string(data.slice(20,end).get_string_from_utf8())
 	if not j is Dictionary: return report.fail("Повреждён заголовок GLB.")
+	var limit:int=textures.job.geometry_elements()
+	var parts:int=textures.job.geometry_parts()
+	var records:int=textures.job.geometry_records()
 	for key in ["meshes","nodes","buffers","bufferViews","accessors","scenes","images","materials","textures"]:
-		if not j.get(key,[]) is Array or j.get(key,[]).size()>9000: return report.fail("Некорректный массив GLB · "+key)
+		if not j.get(key,[]) is Array or j.get(key,[]).size()>(records if key in ["accessors","bufferViews"] else 9000): return report.fail("Некорректный массив GLB · "+key)
 		for entry in j.get(key,[]):
 			if not entry is Dictionary: return report.fail("Повреждён раздел GLB · "+key)
 	if not j.get("asset") is Dictionary or j.asset.get("version")!="2.0" or j.get("buffers",[]).size()!=1 or j.buffers[0].has("uri"):
@@ -226,13 +228,13 @@ func preflight(data, report, textures, plan:Dictionary) -> bool:
 	if not j.get("animations",[]) is Array or not j.get("skins",[]) is Array:
 		return report.fail("Повреждены разделы анимации GLB.")
 	if not j.get("extensionsRequired",[]) == []: return report.fail("Экспортируйте GLB без обязательных расширений и сжатия.")
-	if j.get("nodes",[]).size()>2048 or j.get("images",[]).size()>256 or j.get("meshes",[]).size()>2048:
+	if j.get("nodes",[]).size()>parts or j.get("images",[]).size()>256 or j.get("meshes",[]).size()>parts:
 		return report.fail("Слишком много объектов или текстур в GLB.")
 	var total := 0
 	for acc in j.get("accessors",[]):
-		if not index_ok(acc.get("count"),MAX_ELEMENTS+1) or acc.has("sparse"): return report.fail("Недопустимый размер или sparse-данные GLB.")
+		if not index_ok(acc.get("count"),limit+1) or acc.has("sparse"): return report.fail("Недопустимый размер или sparse-данные GLB.")
 		total += int(acc.count)
-	if total > MAX_ELEMENTS: return report.fail("Слишком сложная сетка для мобильной версии.")
+	if total>limit: return report.fail(MEMORY_ERROR)
 	if not index_ok(j.buffers[0].get("byteLength"),data.size()-end-7): return report.fail("Неверная длина BIN.")
 	var spans := []
 	for view in j.get("bufferViews",[]):
@@ -242,7 +244,7 @@ func preflight(data, report, textures, plan:Dictionary) -> bool:
 			return report.fail("Некорректный диапазон буфера GLB.")
 		spans.append(Vector2i(end+8+int(pos),end+8+int(pos+length)))
 	for acc in j.get("accessors",[]):
-		if not fits_accessor(acc,j,spans): return report.fail("Атрибут GLB выходит за границы буфера.")
+		if not fits_accessor(acc,j,spans,limit): return report.fail("Атрибут GLB выходит за границы буфера.")
 	for tex in j.get("textures",[]):
 		if not index_ok(tex.get("source"),j.get("images",[]).size()): return report.fail("Не найдено изображение GLB.")
 	if not index_ok(j.get("scene",0),j.get("scenes",[]).size()): return report.fail("Не указана сцена GLB.")
@@ -267,23 +269,32 @@ func preflight(data, report, textures, plan:Dictionary) -> bool:
 			depth += 1
 			if depth>64: return report.fail("Цикл или слишком глубокая иерархия GLB.")
 			child = parents[child]
+	# A tiny list of shared accessors may expand into many independent
+	# surfaces in the native loader. Charge every use before decoding.
+	var expanded:=0
+	var surfaces:=0
 	for mesh in j.get("meshes",[]):
 		if not mesh.get("primitives") is Array: return report.fail("В GLB нет сетки.")
 		for part in mesh.primitives:
 			if not part is Dictionary or not index_ok(part.get("mode",4),7) or part.get("mode",4)<4 or part.has("extensions"):
 				return report.fail("Нужна треугольная сетка без сжатия Draco.")
 			if not fits_mesh(part,j): return report.fail("Повреждены атрибуты или индексы GLB.")
+			surfaces+=1
+			expanded+=part.attributes.size()*int(j.accessors[int(part.attributes.POSITION)].count)
+			if part.has("indices"): expanded+=int(j.accessors[int(part.indices)].count)
+			if expanded>limit or surfaces>records: return report.fail(MEMORY_ERROR)
 			if not part.has("material"): report.warn("Для поверхностей без материала применён нейтральный PBR.")
 			elif not index_ok(part.material,j.get("materials",[]).size()): return report.fail("GLB ссылается на отсутствующий материал.")
-	plan["elements"]=total
+	plan["elements"]=maxi(total,expanded)
 	plan["doc"]=j
 	plan["bin_size"]=data.size()-end-8
 	if plan.bin_size%4: return report.fail("Некорректное выравнивание BIN.")
 	if not plan_images(j,spans,data,textures,report,plan): return false
-	var triangles:=preload("res://mods/glb_triangles.gd").new(plan,textures.job,report,MAX_ELEMENTS-total)
+	var triangles:=preload("res://mods/glb_triangles.gd").new(plan,textures.job,report,limit-plan.elements)
 	for mesh in j.get("meshes",[]):
 		for part in mesh.primitives:
 			if not triangles.process(part,j,spans,data): return false
+	plan.elements=limit-triangles.remaining
 	plan.extra=triangles.extra
 	plan["rewrite"]=static_geometry(j,report) or not plan.extra.is_empty()
 	return true
@@ -341,7 +352,7 @@ func compact(input,plan:Dictionary,pack) -> PackedByteArray:
 	var json:=JSON.stringify(doc,"",false,true).to_utf8_buffer()
 	while json.size()%4: json.append(32)
 	var total:=28+json.size()+size
-	if total>pack.job.budget or json.size()>4194304 or not pack.job.headroom(total*2):
+	if total>pack.job.budget or json.size()>pack.job.geometry_header() or not pack.job.headroom(total*2):
 		pack.report.fail("Для обработанной модели нужно "+String.humanize_size(total)+". Проверьте доступную память.")
 		return empty
 	var out:=PackedInt32Array([0x46546c67,2,total,json.size(),0x4e4f534a]).to_byte_array()

@@ -535,7 +535,14 @@ func test_memory():
 	expect(job.android_usable(600<<20,4<<30,128<<20,true)==1,"low memory must not select fallback")
 	expect(job.android_usable(128<<20,4<<30,130<<20,false)==1,"Android below LMK reserve")
 	expect(job.android_usable(14<<30,8<<30,256<<20,false)==0,"impossible Android sample rejected")
-	expect(job.memory_summary().contains("МиБ") and job.memory_source!="","import RAM diagnostic")
+	var current:=Store.Job.new()
+	expect(current.memory_summary().contains("МиБ") and current.memory_source!="","import RAM diagnostic")
+	current.budget=85<<20
+	expect(current.geometry_elements()==12000000 and current.geometry_parts()==2048,"small-device ceilings")
+	current.budget=1024<<20
+	expect(current.geometry_elements()>12000000 and current.geometry_parts()==4096,"expand on large-memory devices")
+	current.budget=1536<<20
+	expect(current.geometry_elements()==48000000 and current.geometry_records()>=4*current.geometry_parts()+256,"hard limits cover accessor and image views")
 	expect(job.compute_budget(4*1073741824,true)>job.compute_budget(4*1073741824,false),"maximum import mode")
 	expect(job.compute_budget(512*1048576,true)<128*1048576,"small memory stays bounded")
 

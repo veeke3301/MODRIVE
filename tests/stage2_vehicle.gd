@@ -80,10 +80,11 @@ func test_dae(base:String) -> void:
 		var pview:Dictionary=writer.doc.bufferViews[writer.doc.accessors[prim.attributes.POSITION].bufferView]
 		var iview:Dictionary=writer.doc.bufferViews[writer.doc.accessors[prim.indices].bufferView]
 		var area:=0.0
-		for i in range(0,iview.byteLength,12):
+		expect(writer.doc.accessors[prim.indices].componentType==5123,"small surface keeps exact 16-bit indices")
+		for i in range(0,iview.byteLength,6):
 			var points:=PackedVector3Array()
 			for j in 3:
-				var index:int=writer.binary.decode_u32(iview.byteOffset+i+j*4)
+				var index:int=writer.binary.decode_u16(iview.byteOffset+i+j*2)
 				var offset:int=pview.byteOffset+index*12
 				points.append(Vector3(writer.binary.decode_float(offset),writer.binary.decode_float(offset+4),writer.binary.decode_float(offset+8)))
 			area+=absf((points[1]-points[0]).cross(points[2]-points[0]).z)*.5
@@ -267,7 +268,26 @@ func test_audio(base:String) -> void:
 		var decoded:=EngineSample.new().ogg_pcm(clip,Pack.Job.new())
 		expect(decoded!=null and decoded.loop_mode==AudioStreamWAV.LOOP_FORWARD and decoded.loop_end>1000,"bounded Ogg decode/normalization")
 
+func test_index_width() -> void:
+	var pack:=Pack.new()
+	pack.job=Pack.Job.new()
+	pack.report=Report.new()
+	var writer:=Builder.new(pack)
+	var points:=PackedVector3Array()
+	points.resize(65537)
+	points[1]=Vector3.RIGHT
+	points[65536]=Vector3.UP
+	var ok:=writer.surface("panel",points,PackedVector3Array(),PackedVector2Array(),PackedInt32Array([0,1,65536]),{})
+	expect(ok,"preserve large local vertex indices")
+	if not ok: return
+	var acc:Dictionary=writer.doc.accessors[writer.doc.meshes[0].primitives[0].indices]
+	var view:Dictionary=writer.doc.bufferViews[acc.bufferView]
+	expect(acc.componentType==5125 and writer.binary.decode_u32(view.byteOffset+8)==65536,"32-bit index does not wrap")
+	writer.elements=pack.job.geometry_elements()
+	expect(not writer.surface("full",points,PackedVector3Array(),PackedVector2Array(),PackedInt32Array([0,1,65536]),{}) and "full" in pack.report.error,"model ceiling reports exact part")
+
 func _init() -> void:
+	test_index_width()
 	var base:="user://stage2-vehicle-"+str(Time.get_ticks_usec())
 	DirAccess.make_dir_recursive_absolute(base)
 	test_dae(base)

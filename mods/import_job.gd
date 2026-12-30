@@ -107,6 +107,9 @@ static func compute_budget(amount:int,high_quality:bool) -> int:
 	var safe:=maxi(0,amount-mini(256*MIB,amount/4))
 	return clampi(safe/(5 if high_quality else 6),8*MIB,(1536 if high_quality else 1024)*MIB)
 
+func geometry_header() -> int:
+	return clampi(budget/64,4*MIB,8*MIB)
+
 func headroom(required:int) -> bool:
 	var now:=available_bytes()
 	if now==0: return required<=256*MIB

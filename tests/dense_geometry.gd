@@ -25,4 +25,4 @@ func run() -> void:
 	print("vertices=",vertices," triangles=",count/3," install_ms=",installed-start,
 		" reload_ms=",Time.get_ticks_msec()-installed," cache_bytes=",FileAccess.get_size(store.directory.path_join(id+"."+store.vehicle.REVISION+".glb")))
 	car.free()
-	quit(0 if count==26*223*223*6 else 1)
+	quit(0 if count==OS.get_cmdline_user_args()[1].to_int()*3 else 1)
