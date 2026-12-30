@@ -28,7 +28,7 @@ var references:=0
 var sample_limit:=0
 
 static func invisible(mat:String) -> bool:
-	var key:=mat.to_lower()
+	var key:=mat.strip_edges().to_lower()
 	return "blanktex" in key or key in ["invisible","road_invisible"]
 
 func index(data) -> bool:
@@ -43,7 +43,7 @@ func index(data) -> bool:
 	for road_id in level.roads.size():
 		var r:Dictionary=level.roads[road_id]
 		if level.pack.job.cancelled(): return false
-		if not r.solid and invisible(r.mat): continue
+		if not r.solid and (not r.get("render",true) or invisible(r.mat)): continue
 		var distance:=0.0
 		var pts:PackedVector3Array=r.points
 		for i in pts.size()-1:
@@ -193,6 +193,8 @@ static func triangle(batch:Array,a:Vector3,b:Vector3,c:Vector3,u:Vector2,v:Vecto
 		var uv:=v
 		v=w
 		w=uv
+	if solid: faces.append_array(PackedVector3Array([a,b,c]))
+	if not batch: return
 	var base:int=batch[0].size()
 	batch[0].append_array(PackedVector3Array([a,b,c]))
 	batch[1].append_array(PackedVector3Array([normal,normal,normal]))
@@ -210,7 +212,6 @@ static func triangle(batch:Array,a:Vector3,b:Vector3,c:Vector3,u:Vector2,v:Vecto
 	if not t: t=(Vector3.RIGHT if absf(normal.x)<.9 else Vector3.FORWARD).slide(normal).normalized()
 	var hand:=-1.0 if normal.cross(t).dot(bitangent)<0 else 1.0
 	for j in 3: batch[4].append_array(PackedFloat32Array([t.x,t.y,t.z,hand]))
-	if solid: faces.append_array(PackedVector3Array([a,b,c]))
 
 static func quad(batch:Array,a:Vector3,b:Vector3,c:Vector3,d:Vector3,v0:float,v1:float,u0:float,u1:float,hint:Vector3,solid:bool,faces:PackedVector3Array) -> void:
 	var normal:=(c-a).cross(b-a).normalized()
@@ -221,6 +222,12 @@ static func quad(batch:Array,a:Vector3,b:Vector3,c:Vector3,d:Vector3,v0:float,v1
 	if other.dot(hint)<0: other=-other
 	triangle(batch,c,b,d,Vector2(u0,v1),Vector2(u1,v0),Vector2(u1,v1),other if other else normal,faces,solid)
 
+static func road_surface(groups:Dictionary,road:Dictionary,mat:String) -> Array:
+	# Invisible deck materials and disabled rendering still carry physical
+	# surfaces. Never substitute a grey visible strip for the hidden faces.
+	if not road.get("render",true) or invisible(mat): return []
+	return batch_for(groups,mat)
+
 func solid_span(row:Array,groups:Dictionary,faces:PackedVector3Array,collision:bool) -> void:
 	var r:Dictionary=row[0]
 	var n:int=row[3]
@@ -228,13 +235,13 @@ func solid_span(row:Array,groups:Dictionary,faces:PackedVector3Array,collision:b
 	var end:=section(row,float(row[2]+1)/n)
 	var up:Vector3=(start[3].normalized()+end[3].normalized()).normalized()
 	var across:=1+int(r.get("subdivisions",0))
-	var top:=batch_for(groups,r.mat)
+	var top:=road_surface(groups,r,r.mat)
 	for x in across:
 		var u0:=float(x)/across
 		var u1:=float(x+1)/across
 		quad(top,start[0].lerp(start[1],u0),start[0].lerp(start[1],u1),end[0].lerp(end[1],u0),end[0].lerp(end[1],u1),start[2],end[2],u0,u1,up,collision,faces)
-	var side_mat:=batch_for(groups,r.get("side_mat",r.mat))
-	var bottom:=batch_for(groups,r.get("bottom_mat",r.mat))
+	var side_mat:=road_surface(groups,r,r.get("side_mat",r.mat))
+	var bottom:=road_surface(groups,r,r.get("bottom_mat",r.mat))
 	quad(bottom,start[0]-start[3],start[1]-start[3],end[0]-end[3],end[1]-end[3],start[2],end[2],0,1,-up,collision,faces)
 	for m in 2:
 		var outward:Vector3=(start[m]-start[1-m]+end[m]-end[1-m]).normalized()
@@ -386,11 +393,16 @@ func spawn(point:Vector3,forward:Vector3) -> Transform3D:
 	var found:=Transform3D.IDENTITY
 	for r in terrain.level.roads:
 		var pts:PackedVector3Array=r.points
-		if not r.solid and invisible(r.mat): continue
+		if not r.solid and (not r.get("render",true) or invisible(r.mat)): continue
 		for i in pts.size()-1:
 			if r.widths[i]<3.0: continue
 			var a:=pts[i]
 			var b:=pts[i+1]
+			# As in the decal mesh, terrain determines height. Arbitrary
+			# authored Z must not bias the horizontal nearest-point search.
+			if not r.solid:
+				a.y=point.y
+				b.y=point.y
 			var p:=Geometry3D.get_closest_point_to_segment(point,a,b)
 			var score:=p.distance_to(point)
 			if score>70: continue

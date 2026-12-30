@@ -34,6 +34,10 @@ static func xyz(v) -> Vector3:
 	return AXES*Vector3(v[0],v[1],v[2])
 
 static func positive(n,fallback:float,cap:float) -> float:
+	# Older exporters serialize editor fields such as squareSize and
+	# maxHeight as decimal strings. Accept only bounded, complete literals.
+	if n is String and n.length()<=48 and n.strip_edges().is_valid_float():
+		n=n.strip_edges().to_float()
 	if (n is float or n is int) and is_finite(n) and n>0 and n<=cap: return n
 	return fallback
 
@@ -143,7 +147,7 @@ func index_object(record:Dictionary,source:="",pose:=Transform3D.IDENTITY) -> vo
 		return
 	if clazz!="terrainblock": record["position"]=pos
 	var pid=record.get("persistentId")
-	if pose==Transform3D.IDENTITY and not prefab_stack and pid is String and pid and pid.length()<=128:
+	if pose==Transform3D.IDENTITY and not prefab_stack and pid is String and pid and pid.length()<=128 and pid!="00000000-0000-0000-0000-000000000000":
 		if persistent_ids.has(pid): return
 		persistent_ids[pid]=true
 	match clazz:
@@ -263,6 +267,7 @@ func index_road(record:Dictionary,solid:bool,pose:Transform3D) -> void:
 		"subdivisions":clampi(int(subdiv),0,16) if (subdiv is int or subdiv is float) and is_finite(subdiv) else 0,
 		"priority":clampi(int(priority),-64,64) if (priority is int or priority is float) and is_finite(priority) else 0,
 		"bias":clampf(float(bias),0,.1) if (bias is float or bias is int) and is_finite(bias) else 0.0,
+		"render":enabled(record.get("isRenderEnabled",true)),
 		"over_objects":enabled(record.get("overObjects",false)),"order":roads.size(),"break_angle":positive(record.get("breakAngle"),3,90)})
 
 func index_tree(initial,source:String,pose:Transform3D) -> void:
@@ -369,6 +374,21 @@ func index_materials(file:String) -> void:
 func legacy_roads(file:String) -> void:
 	materials.merge(legacy.read_level(pack,file),false)
 
+func terrain_metadata() -> Dictionary:
+	# Some levels put the descriptor beside info.json and store the TER
+	# under art/terrains. Require an exact virtual path for a moved descriptor.
+	var adjacent:=terrain_file.to_lower().get_basename()+".terrain.json"
+	var root:=folder+adjacent.get_file()
+	for path in [adjacent] if adjacent==root else [adjacent,root]:
+		var name:String=pack.lookup.get(path,"")
+		if not name: continue
+		var meta:=parse(read_text(name))
+		if meta.has("datafile") or path!=adjacent:
+			if resolve(meta.get("datafile"),name.get_base_dir())!=terrain_file: continue
+		if meta.has("size") and positive(meta["size"],0,65536)!=side: continue
+		return meta
+	return {}
+
 func read(source,dir:String,staging:bool,collect_forest:=true) -> bool:
 	pack=source
 	folder=pack.choice.folder
@@ -443,9 +463,9 @@ func read(source,dir:String,staging:bool,collect_forest:=true) -> bool:
 	side=f.get_32()
 	if version<7 or version>9 or side<2 or side>65536 or side*side*3+9>size:
 		return pack.report.fail("Неподдерживаемая версия или повреждённая сетка TER · "+terrain_file)
-	var meta:=parse(read_text(pack.lookup.get(terrain_file.to_lower().get_basename()+".terrain.json","")))
-	step=positive(terrain.get("squareSize",meta.get("squareSize")),1,1000)
-	height=positive(terrain.get("maxHeight",meta.get("maxHeight")),2048,50000)
+	var meta:=terrain_metadata()
+	step=positive(terrain.get("squareSize"),positive(meta.get("squareSize"),1,1000),1000)
+	height=positive(terrain.get("maxHeight"),positive(meta.get("maxHeight"),2048,50000),50000)
 	if terrain.has("position"): offset=xyz(terrain.position)
 	else: offset=Vector3(side*step*.5,0,-side*step*.5)
 	if side*step>150000: return pack.report.fail("Размер уровня выходит за диапазон координат физики.")

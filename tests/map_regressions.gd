@@ -63,6 +63,56 @@ func test_index() -> void:
 	roads=Roads.new()
 	expect(roads.index(pages) and roads.samples==3 and roads.lengths[1]==9.0,"terrain-projected road uses horizontal distance despite arbitrary Z")
 
+func test_terrain_metadata() -> void:
+	var level=make_level()
+	level.side=32
+	level.terrain_file=level.folder+"art/terrains/grid.ter"
+	level.pack.put(level.terrain_file,PackedByteArray())
+	var path:String=level.folder+"grid.terrain.json"
+	var meta:={"size":32,"squareSize":"1.5","maxHeight":" 96 ","datafile":"/levels/demo/art/terrains/grid.ter"}
+	level.pack.put(path,JSON.stringify(meta).to_utf8_buffer())
+	var data:Dictionary=level.terrain_metadata()
+	expect(Level.positive(data.get("squareSize"),1,1000)==1.5 and Level.positive(data.get("maxHeight"),2048,50000)==96,"root metadata linked by TER path, literal metre fields")
+	for invalid in ["NaN","1200","1 + 2","0","1e99"]:
+		expect(Level.positive(invalid,3,1000)==3,"reject unsafe or out-of-range terrain field "+invalid)
+	meta.size=64
+	level.pack.put(path,JSON.stringify(meta).to_utf8_buffer())
+	expect(level.terrain_metadata().is_empty(),"ignore wrong grid dimensions")
+	meta.size=32
+	meta.datafile="/levels/other/art/terrains/grid.ter"
+	level.pack.put(path,JSON.stringify(meta).to_utf8_buffer())
+	expect(level.terrain_metadata().is_empty(),"ignore descriptor for an unrelated level")
+
+func test_road_visibility() -> void:
+	var level=make_level()
+	var pages:=Pages.new()
+	pages.level=level
+	pages.size=33
+	pages.step=1
+	var points:=PackedVector3Array()
+	var paint:=PackedByteArray()
+	paint.resize(33*33)
+	for y in 33:
+		for x in 33: points.append(Vector3(-x,2,y))
+	pages.pages[Vector2i.ZERO]={"w":33,"h":33,"points":points,"paint":paint}
+	var empty_id:="00000000-0000-0000-0000-000000000000"
+	level.index_object({"class":"DecalRoad","persistentId":empty_id,"nodes":[[1,8,90000,4],[25,8,75000,4]]})
+	level.index_object({"class":"DecalRoad","persistentId":empty_id,"isRenderEnabled":false,"nodes":[[1,5,2,4],[25,5,2,4]]})
+	expect(level.roads.size()==2,"unset object IDs are not unique IDs")
+	var roads:=Roads.new()
+	expect(roads.index(pages) and roads.samples==8,"disabled decals do not create a visible road")
+	expect(roads.spawn(Vector3(-10,2,5),Vector3.LEFT).origin.is_equal_approx(Vector3(-10,2,8)),"spawn follows projected decal, independent of arbitrary node height")
+	for hidden in [true,false]:
+		level.roads.clear()
+		level.index_object({"class":"MeshRoad","isRenderEnabled":not hidden,"topMaterial":"road_invisible","sideMaterial":"edge","nodes":[[2,5,9,4],[25,5,9,4]]})
+		roads=Roads.new()
+		expect(roads.index(pages),"index collision-only MeshRoad")
+		var groups:={}
+		var faces:=PackedVector3Array()
+		for span in roads.spans[Vector2i.ZERO]:
+			roads.solid_span(roads.span_data(span),groups,faces,true)
+		expect(not faces.is_empty() and faces[0].y==9 and (groups.is_empty() if hidden else groups.keys()==["edge"]),"keep authored bridge collision, omit only hidden faces")
+
 func test_terrain_material() -> void:
 	var level=make_level()
 	var pack=level.pack
@@ -119,6 +169,8 @@ func test_terrain_material() -> void:
 
 func _init() -> void:
 	test_index()
+	test_terrain_metadata()
+	test_road_visibility()
 	test_terrain_material()
 	print("Map regressions ",checks," checks, ",failures," failures")
 	quit(0 if not failures else 1)
