@@ -473,7 +473,7 @@ func accept(label:String,only_declared:=use_assembly) -> bool:
 	return true
 
 func resolve(ref:String, base:String) -> String:
-	if ref.replace("\\","/").get_file().to_lower() in ["null.dds","null.png"]: return ""
+	if MaterialFields.skip_reference(ref,report): return ""
 	var file:=MaterialFields.resolve_local(pack,ref,base,"",by_file)
 	if not file: report.omitted("Нет доступной текстуры в архиве · "+ref.left(110))
 	return file
@@ -485,6 +485,51 @@ func map_file(desc:Dictionary, keys:Array, base:String) -> String:
 			var file:=resolve(ref,base)
 			if file: return file
 	return ""
+
+# Try only the aliases declared by this material, followed by its actual
+# COLLADA binding. Resolve the fallback lazily: an unused DAE placeholder
+# must not mark an otherwise complete material as missing.
+func bind_texture(out:Dictionary,slot:String,keys:Array,desc:Dictionary,base:String,source:Dictionary,source_base:String,opacity:="") -> void:
+	var tried:={}
+	for layer in [desc,source]:
+		for key in keys:
+			var ref=layer.get(key)
+			if not ref is String or not ref: continue
+			var file:=resolve(ref,base)
+			if not file or tried.has(file): continue
+			tried[file]=[layer,key]
+			var index:int=builder.combine_maps(file,opacity,true) if opacity else texture(file)
+			if index<0: continue
+			out[slot]=index
+			if slot in ["diffuse","normal"]: bind_uv(out,layer,key)
+			if opacity:
+				if not out.get("cut",false): out["alpha"]=true
+				bind_uv(out,desc,"opacityMap")
+			return
+		if is_same(desc,source): break
+		base=source_base
+	if opacity:
+		# If the mask is invalid or too costly, keep the original colour.
+		for file in tried:
+			var index:=texture(file)
+			if index>=0:
+				out[slot]=index
+				bind_uv(out,tried[file][0],tried[file][1])
+				report.omitted("Пропущена маска прозрачности · "+opacity.get_file())
+				return
+		var mask:int=builder.combine_maps("",opacity,true)
+		if mask>=0:
+			out[slot]=mask
+			if not out.get("cut",false): out["alpha"]=true
+			bind_uv(out,desc,"opacityMap")
+		else: report.omitted("Пропущена маска прозрачности · "+opacity.get_file())
+	if tried: report.omitted("Не удалось загрузить текстуру · "+str(tried.keys()[0]).get_file())
+
+func bind_uv(out:Dictionary,layer:Dictionary,key:String) -> void:
+	var uv=layer.get(key+"UseUV")
+	if not (uv is int or uv is float) or not is_finite(uv) or uv<0 or uv>31 or int(uv)!=uv: return
+	if not out.has("uv"): out["uv"]=int(uv)
+	elif out.uv!=int(uv): report.warn("Разные каналы UV материала · "+out.name.left(80))
 
 func texture(file:String) -> int:
 	if not file: return -1
@@ -517,29 +562,10 @@ func material(label:String, source:Dictionary, base:String) -> Dictionary:
 		var value=desc.get(pair[0])
 		if (value is int or value is float) and is_finite(value): out[pair[1]]=clampf(value,0,1)
 	vehicle.apply_paint(desc,base,out,self)
-	var diffuse:=map_file(desc,["baseColorMap","colorMap","diffuseMap"],base)
-	var fallback:=map_file(source,["baseColorMap","colorMap","diffuseMap"],source_base) if desc!=source else ""
-	if not diffuse: diffuse=fallback
 	var opacity_map:=map_file(desc,["opacityMap"],base)
-	# Combined diffuse/opacity output has one UV channel. Exporters can
-	# explicitly request a decal channel even when DAE repeats the set id.
-	for key in ["baseColorMap","colorMap","diffuseMap","opacityMap","normalMap"]:
-		if not desc.get(key) is String or not desc[key]: continue
-		var uv=desc.get(key+"UseUV")
-		if not (uv is int or uv is float) or not is_finite(uv) or uv<0 or uv>31 or int(uv)!=uv: continue
-		if not out.has("uv"): out["uv"]=int(uv)
-		elif out.uv!=int(uv): report.warn("Разные каналы UV материала · "+label.left(80))
-	if opacity_map:
-		out["diffuse"]=builder.combine_maps(diffuse,opacity_map,true)
-		if out.diffuse<0 and fallback and fallback!=diffuse: out.diffuse=builder.combine_maps(fallback,opacity_map,true)
-		if out.diffuse<0 and diffuse: out.diffuse=builder.combine_maps("",opacity_map,true)
-		if out.diffuse>=0 and not out.get("cut",false): out["alpha"]=true
-	if diffuse and out.get("diffuse",-1)<0: out["diffuse"]=texture(diffuse)
-	if fallback and out.get("diffuse",-1)<0: out["diffuse"]=texture(fallback)
+	bind_texture(out,"diffuse",MaterialFields.COLOR_MAPS,desc,base,source,source_base,opacity_map)
 	for entry in [["normal",["normalMap"]],["ao",["ambientOcclusionMap","occlusionMap"]],["emission",["emissiveMap"]]]:
-		var file:=map_file(desc,entry[1],base)
-		if not file and desc!=source: file=map_file(source,entry[1],source_base)
-		if file: out[entry[0]]=texture(file)
+		bind_texture(out,entry[0],entry[1],desc,base,source,source_base)
 	var rough:=map_file(desc,["roughnessMap"],base)
 	var metal:=map_file(desc,["metallicMap"],base)
 	if rough or metal:

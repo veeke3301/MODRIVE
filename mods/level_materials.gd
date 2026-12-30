@@ -26,18 +26,31 @@ func resolve(path,base:="") -> String:
 	# Resolve declared virtual paths within the selected level and the
 	# archive wrapper's shared roots before any basename fallback.
 	var rel:String=path.strip_edges().uri_decode().replace("\\","/").to_lower()
-	if rel.begins_with("/") or rel.begins_with("assets/") or rel.begins_with("levels/") or rel.begins_with("art/"):
+	if rel.length()>768 or rel.begins_with("//") or rel.trim_prefix("/").begins_with("@"): return ""
+	var virtual:=rel.trim_prefix("/")
+	if rel.begins_with("/") or virtual.begins_with("assets/") or virtual.begins_with("levels/") or virtual.begins_with("art/"):
 		for variant in Fields.variants(rel):
+			if variant.get_extension() not in Fields.IMAGE_EXTENSIONS: continue
 			var file:String=level.resolve(variant,base)
 			if file: return file
-		if rel.trim_prefix("/").begins_with("levels/"): return ""
-	return Fields.resolve_local(level.pack,path,base,level.folder,by_file)
+		if virtual.begins_with("levels/") or rel.begins_with("/assets/") or rel.begins_with("/art/"): return ""
+	# Shared material libraries use paths relative to their own directory.
+	# Keep .. within that allowlisted tree, not the level or a sibling ZIP.
+	var scope:String=level.folder
+	var marker:=("/"+scope).find("/levels/")
+	if marker>=0:
+		for group in ["art/","assets/"]:
+			var shared:String=scope.left(marker)+group
+			if (base.to_lower()+"/").begins_with(shared):
+				scope=shared
+				break
+	return Fields.resolve_local(level.pack,path,base,scope,by_file)
 
 func file_for(desc:Dictionary,keys:Array,base:String) -> String:
 	for key in keys:
 		var ref=desc.get(key)
 		if not ref is String or not ref: continue
-		if ref.to_lower().replace("\\","/").get_file() in ["null.dds","null.png"]: continue
+		if Fields.skip_reference(ref,level.pack.report): continue
 		var file:=resolve(ref,base)
 		if file: return file
 		level.pack.report.omitted("Материал уровня: нет локальной текстуры · "+ref.left(110))
@@ -174,25 +187,31 @@ func material(name:String,road:=false,terrain:=true,source:Dictionary={},base:="
 	var origin:String=spec.get("_modrive_base",base)
 	# Terrain base colour/satellite is the actual map. Detail and macro maps
 	# often contain grayscale data; they are not substitutes for base colour.
-	var color_keys:=["baseColorMap","colorMap","diffuseMap"]
+	var color_keys:=Fields.COLOR_MAPS.duplicate()
 	var modern:bool=terrain and level.terrain.get("materialTextureSet") is String and not level.terrain.materialTextureSet.is_empty()
 	if terrain:
 		# Legacy and v1.5 declarations may coexist in one file. Classic
 		# terrain can have a unique full-map diffuse, not the tiled PBR base.
 		if modern: color_keys.push_front("baseColorBaseTex")
 		else: color_keys.append("baseColorBaseTex")
-	var color_file:=file_for(desc,color_keys,origin)
+	# Keep the selected file paired with its alpha mode and physical scale,
+	# even when an unsupported first declaration needs a later alias.
+	var color_file:=""
 	var mask_file:=file_for(desc,["opacityMap"],origin) if not terrain else ""
+	var directory:=origin
+	for layer in [desc,source]:
+		for field in color_keys:
+			var file:=file_for(layer,[field],directory)
+			if not file: continue
+			if mask_file: m.albedo_texture=opacity_image(file,mask_file)
+			if not m.albedo_texture: m.albedo_texture=image_file(file)
+			if m.albedo_texture:
+				color_file=file
+				break
+		if m.albedo_texture or not spec or not source: break
+		directory=base
+	if mask_file and not m.albedo_texture: m.albedo_texture=opacity_image("",mask_file)
 	var alpha_key:="opacity:"+JSON.stringify([color_file,mask_file])
-	if mask_file:
-		m.albedo_texture=opacity_image(color_file,mask_file)
-		if m.albedo_texture==null: m.albedo_texture=image_file(color_file)
-	else: m.albedo_texture=image_file(color_file)
-	if not m.albedo_texture:
-		m.albedo_texture=texture(desc,color_keys,origin)
-	if not m.albedo_texture and spec and source:
-		color_file=file_for(source,["baseColorMap","colorMap","diffuseMap"],base)
-		m.albedo_texture=image_file(color_file)
 	var tint=desc.get("baseColorFactor",desc.get("baseColor",desc.get("diffuseColor",source.get("baseColor"))))
 	if tint!=null:
 		var rgba:=Fields.rgba(tint)

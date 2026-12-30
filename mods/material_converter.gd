@@ -1,6 +1,8 @@
 extends RefCounted
 ## Apply PBR overrides only to named materials. Preserve embedded glTF maps by default.
 const Archive=preload("res://mods/zip_stream.gd")
+const COLOR_MAPS=["baseColorMap","colorMap","diffuseMap"]
+const IMAGE_EXTENSIONS=["dds","png","jpg","jpeg"]
 const COLOR_FIELDS=["baseColorFactor","baseColor","diffuseColor","emissiveFactor"]
 const MAP_FIELDS=["baseColorMap","colorMap","diffuseMap","normalMap","roughnessMap","metallicMap",
 	"ambientOcclusionMap","occlusionMap","emissiveMap","opacityMap","baseColorBaseTex","baseColorDetailTex",
@@ -65,14 +67,23 @@ static func descriptor(spec:Dictionary,report,label:String) -> Dictionary:
 			if spec.has(prop): result[prop]=spec[prop]
 	return result
 
+# A render target is provided by BeamNG at runtime. Never let a matching
+# archive basename (or a script named as a map) masquerade as that target.
+static func skip_reference(ref:String,report) -> bool:
+	var rel:=ref.strip_edges().uri_decode().replace("\\","/").trim_prefix("/").trim_prefix("./")
+	if rel.begins_with("@"):
+		report.omitted("Динамическая текстура BeamNG недоступна · "+rel.left(110))
+		return true
+	return rel.get_file().to_lower() in ["null.dds","null.png"]
+
 static func variants(rel:String) -> Array[String]:
 	var names:Array[String]=[rel]
 	var ext:=rel.get_extension()
-	if ext in ["dds","png","jpg","jpeg"]:
-		for alternative in ["dds","png","jpg","jpeg"]:
+	if ext in IMAGE_EXTENSIONS:
+		for alternative in IMAGE_EXTENSIONS:
 			if ext!=alternative: names.append(rel.get_basename()+"."+alternative)
 	elif ext in ["","color","normal","data"]:
-		for alternative in ["dds","png","jpg","jpeg"]: names.append(rel+"."+alternative)
+		for alternative in IMAGE_EXTENSIONS: names.append(rel+"."+alternative)
 	return names
 
 static func canonical(path:String) -> String:
@@ -97,7 +108,9 @@ static func resolve_local(pack,ref:String,base:String,scope:String,by_file:Dicti
 		if rel.unicode_at(i)<32: return ""
 	var rooted:=rel.begins_with("/")
 	rel=rel.trim_prefix("/").trim_prefix("./")
+	if rel.begins_with("@"): return ""
 	var contains_parent:=".." in rel.split("/")
+	var shared:=rel.begins_with("assets/") or rel.begins_with("vehicles/common/")
 	var virtual:=rooted or rel.begins_with("levels/") or rel.begins_with("vehicles/") or rel.begins_with("content/")
 	if contains_parent and (virtual or base.is_empty()): return ""
 	var bases:Array[String]=[]
@@ -121,11 +134,12 @@ static func resolve_local(pack,ref:String,base:String,scope:String,by_file:Dicti
 		var safe:=canonical(candidate)
 		if safe and (not scope or safe.begins_with(scope)) and safe not in paths: paths.append(safe)
 	for path in paths:
-		if pack.lookup.has(path): return pack.lookup[path]
+		if path.get_extension() in IMAGE_EXTENSIONS and pack.lookup.has(path): return pack.lookup[path]
 	for path in paths:
 		for candidate in variants(path):
-			if pack.lookup.has(candidate): return pack.lookup[candidate]
-	if contains_parent: return ""
+			if candidate.get_extension() in IMAGE_EXTENSIONS and pack.lookup.has(candidate): return pack.lookup[candidate]
+	# A missing shared dependency is not the vehicle's own same-named image.
+	if contains_parent or shared: return ""
 	for candidate in variants(rel):
 		var file:String=by_file.get(candidate.get_file(),"")
 		if file and (not scope or file.to_lower().begins_with(scope)): return file
