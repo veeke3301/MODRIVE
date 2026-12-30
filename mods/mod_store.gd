@@ -316,6 +316,7 @@ func prepare(source:String, kind:String, task, choice:={}, replace:="", preview:
 
 func finish(plan:Dictionary) -> String:
 	last_report=plan.get("report",Report.new())
+	last_report.memory=job.memory_summary()
 	var id:=""
 	if job.cancelled():
 		last_report.fail("Импорт отменён.")

@@ -132,6 +132,13 @@ launch_game() {
   grep -E '(mResumedActivity|topResumedActivity).*org.modrive.sandbox' "$out/activities.log"
   grep -F 'OpenGL API OpenGL ES' "$out/runtime.log"
   grep -F 'OnGodotMainLoopStarted' "$out/runtime.log"
+  if [[ -z "${TEST_APK_VERSION:-}" && "$out" == evidence/candidate ]]; then
+    # Check the Android framework reading on this 4 GiB AVD, without counting
+    # swap or silently accepting the 85 MiB unknown-memory fallback.
+    adb shell cat /proc/meminfo > "$out/meminfo.txt"
+    grep -oE 'MODRIVE_RAM source=[^ ]+ usable_mib=[0-9]+ budget_mib=[0-9]+' "$out/runtime.log" | tee "$out/memory.txt"
+    awk -F '[ =]' '/source=ActivityManager/ && $5 > 0 && $5 <= 4096 && $7 >= 8 && $7 <= 1024 && $7 < $5 {ok=1} END {exit !ok}' "$out/memory.txt"
+  fi
   if grep -E "ANR in $package|Application Not Responding: $package" "$out/window.log" "$out/activities.log"; then exit 1; fi
   if grep -E 'SCRIPT ERROR:|FATAL EXCEPTION|Failed to load script|SHADER ERROR:|Program linking failed|shader failed to compile' "$out/runtime.log"; then exit 1; fi
 }

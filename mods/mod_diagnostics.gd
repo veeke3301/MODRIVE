@@ -1,6 +1,7 @@
 extends RefCounted
 var error := ""
 var partial:=false
+var memory:=""
 var notes: Array[String] = []
 
 func fail(message: String) -> bool:

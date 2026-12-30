@@ -36,6 +36,9 @@ func _ready() -> void:
 		var off = config.get_value("mods","disabled",[])
 		if off is Array: store.disabled=off
 	store.maximum=settings.maximum
+	if OS.get_name()=="Android":
+		var probe:=Store.Job.new(store.maximum)
+		print("MODRIVE_RAM source=%s usable_mib=%d budget_mib=%d"%[probe.memory_source,probe.available/1048576,probe.budget/1048576])
 	browser.configure(self)
 	add_child(browser)
 	settings.distance_m = clampi(settings.distance_m,Stage.MIN_DISTANCE,Stage.MAX_DISTANCE)
@@ -191,6 +194,7 @@ func add_result(source:String, id:String) -> void:
 	if id and store.last_report.partial: state="Установлен частично"
 	var summary:="• "+state+" · "+filename.left(80)
 	var details:=store.last_report.describe()
+	if store.last_report.memory: details+="\n"+store.last_report.memory
 	if id and (id.begins_with("dae_car_") or id.begins_with("kn5_car_")):
 		details="Статическая модель · общая физика MODRIVE\n"+details
 	for line in (summary+"\n"+details).split("\n",false):

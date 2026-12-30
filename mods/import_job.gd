@@ -10,6 +10,7 @@ var percent := 0
 var budget:int
 var maximum:bool
 var available:int
+var memory_source:String
 var fingerprint:=""
 # Import options are snapshotted before a worker starts. They never increase
 # the byte budget, authorise external resources or change archive validation.
@@ -28,7 +29,9 @@ static func clean_limits(values:Dictionary) -> Dictionary:
 func _init(high_quality:=false, options:Dictionary={}) -> void:
 	limits=clean_limits(options)
 	maximum=high_quality
-	available=available_bytes()
+	var sample:=memory_sample()
+	available=sample.bytes
+	memory_source=sample.source
 	budget=compute_budget(available,high_quality)
 
 static func parse_available(text:String) -> int:
@@ -39,17 +42,65 @@ static func parse_available(text:String) -> int:
 			return amount.to_int()*1024
 	return 0
 
-static func available_bytes() -> int:
+# Android's public memory API includes reclaimable RAM. Keep the system's
+# low-memory threshold untouched. A measured shortage must never select the
+# fallback for unknown hardware (0).
+static func android_usable(free:int,total:int,threshold:int,low:bool) -> int:
+	if low: return 1
+	if free<0 or total<=0 or free>total or threshold<0: return 0
+	return maxi(1,free-threshold)
+
+static func android_memory() -> int:
+	if not Engine.has_singleton("AndroidRuntime") or not Engine.has_singleton("JavaClassWrapper"): return 0
+	var runtime=Engine.get_singleton("AndroidRuntime")
+	var activity=runtime.getActivity()
+	if not activity: return 0
+	var manager=activity.getSystemService("activity")
+	if not manager: return 0
+	# Godot 4.8 uses the binary name after the last dot as the constructor.
+	var cls=Engine.get_singleton("JavaClassWrapper").wrap("android.app.ActivityManager$MemoryInfo")
+	if not cls or not cls.has_java_method("ActivityManager$MemoryInfo"): return 0
+	var snapshot=cls.call("ActivityManager$MemoryInfo")
+	if not snapshot: return 0
+	manager.getMemoryInfo(snapshot)
+	return android_usable(snapshot.availMem,snapshot.totalMem,snapshot.threshold,snapshot.lowMemory)
+
+static func memory_sample() -> Dictionary:
+	var platform:=OS.get_name()
+	if platform=="Android":
+		var measured:=android_memory()
+		if measured>0: return {"source":"ActivityManager","bytes":measured}
 	# Procfs files can report length 0. Read a bounded prefix, never use MemTotal.
-	if OS.get_name() in ["Android","Linux"]:
+	if platform in ["Android","Linux"]:
 		var proc:=FileAccess.open("/proc/meminfo",FileAccess.READ)
 		if proc:
 			var amount:=parse_available(proc.get_buffer(4096).get_string_from_ascii())
-			if amount>0: return amount
+			if amount>0: return {"source":"MemAvailable","bytes":amount}
 	var info:=OS.get_memory_info()
-	var amount:=int(info.get("available",0))
-	if amount<=0: amount=int(info.get("free",0))
-	return maxi(amount,0)
+	# The Unix fallback in Godot 4.8 adds SwapFree to "available". Swap
+	# cannot be counted towards native geometry, textures or GPU transfers.
+	var amount:=0 if platform in ["Android","Linux"] else int(info.get("available",0))
+	if amount>0: return {"source":"available","bytes":amount}
+	amount=int(info.get("free",0))
+	return {"source":"free" if amount>0 else "unknown","bytes":maxi(amount,0)}
+
+static func available_bytes() -> int:
+	return memory_sample().bytes
+
+func memory_summary() -> String:
+	var usable:="%d МиБ"%(available/MIB) if available else "нет данных"
+	return "ОЗУ · %s · доступно %s · бюджет %d МиБ"%[memory_source,usable,budget/MIB]
+
+# An element is an attribute or an index, not a triangle. The same ceilings
+# apply to conversion, preflight and replay of the private cache.
+func geometry_elements() -> int:
+	return clampi(budget/24,12000000,48000000)
+
+func geometry_parts() -> int:
+	return clampi(budget/(192*1024),2048,4096)
+
+func geometry_records() -> int:
+	return maxi(9000,geometry_parts()*4+512)
 
 static func compute_budget(amount:int,high_quality:bool) -> int:
 	if amount<=0: return 512*MIB/6
@@ -58,7 +109,8 @@ static func compute_budget(amount:int,high_quality:bool) -> int:
 
 func headroom(required:int) -> bool:
 	var now:=available_bytes()
-	return now==0 or now>=required+mini(128*MIB,now/4)
+	if now==0: return required<=256*MIB
+	return now>=required+mini(128*MIB,now/4)
 
 func cancel() -> void:
 	mutex.lock()

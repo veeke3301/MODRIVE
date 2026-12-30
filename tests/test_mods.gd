@@ -531,6 +531,11 @@ func test_memory():
 	var job=Store.Job
 	expect(job.parse_available("MemTotal: 88888888 kB\nMemFree: 1 kB\nMemAvailable: 12345 kB\n")==12345*1024,"available RAM, not total or free")
 	expect(job.parse_available("MemTotal: 100000 kB")==0,"missing available")
+	expect(job.android_usable(6<<30,12<<30,384<<20,false)==(6<<30)-(384<<20),"64-bit Android memory and OS threshold")
+	expect(job.android_usable(600<<20,4<<30,128<<20,true)==1,"low memory must not select fallback")
+	expect(job.android_usable(128<<20,4<<30,130<<20,false)==1,"Android below LMK reserve")
+	expect(job.android_usable(14<<30,8<<30,256<<20,false)==0,"impossible Android sample rejected")
+	expect(job.memory_summary().contains("МиБ") and job.memory_source!="","import RAM diagnostic")
 	expect(job.compute_budget(4*1073741824,true)>job.compute_budget(4*1073741824,false),"maximum import mode")
 	expect(job.compute_budget(512*1048576,true)<128*1048576,"small memory stays bounded")
 
