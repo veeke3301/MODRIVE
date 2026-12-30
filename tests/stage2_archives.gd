@@ -192,6 +192,10 @@ func test_vehicle_shape() -> void:
 	var reader=preload("res://mods/cdae_reader.gd")
 	expect(reader.frame_size(compressed,0,1048576)==shape.size()-offset,"bounded zstd frame content size")
 	expect(reader.frame_size(compressed.slice(0,5),0,1048576)==0,"truncated frame header")
+	# A 2 MiB window with a content size of 256 bytes still exceeds 1 MiB.
+	var oversized_window:=PackedByteArray([0x28,0xb5,0x2f,0xfd,0x40,0x58,0,0])
+	expect(reader.frame_size(oversized_window,0,1048576)==0,"reject oversized Zstd window")
+	expect(reader.frame_size(oversized_window,0,2097152)==256,"decode 2-byte Zstd size")
 	for length in [compressed.size(),shape.size()-offset,1]:
 		header[offset-2]=length>>8
 		header[offset-1]=length&255
@@ -218,8 +222,56 @@ func test_vehicle_shape() -> void:
 		var xyz:Dictionary=builder.doc.accessors[mesh.attributes.POSITION]
 		var index:Dictionary=builder.doc.bufferViews[builder.doc.accessors[mesh.indices].bufferView]
 		expect(xyz.min==[-3.0,3.0,2.0] and xyz.max==[-1.0,3.0,3.0],"cache keeps JBeam position in Beam axes")
-		expect(builder.binary.decode_u32(index.byteOffset+4)==2,"convert shape winding for glTF")
+		var short_indices:bool=builder.doc.accessors[mesh.indices].componentType==5123
+		var second:=builder.binary.decode_u16(index.byteOffset+2) if short_indices else builder.binary.decode_u32(index.byteOffset+4)
+		expect(second==2,"convert shape winding for glTF")
 		expect(builder.doc.materials[mesh.material].name=="leaf","shape material binding")
+
+# Retain a large unreferenced shape vector on disk. A small, valid leaf
+# must import without four copies of the input or trusting the Zstd size.
+func test_shape_budget() -> void:
+	var shape:=fixture("shape-v31.bin")
+	var offset:=8+shape.decode_u32(4)
+	var body:=shape.slice(offset)
+	var at:=0
+	while at+4<=body.size() and body.slice(at,at+4)!=PackedByteArray([0,52,0xc4,0]): at+=1
+	expect(at+4<=body.size(),"locate first unused shape vector")
+	if at+4>body.size(): return
+	var bytes:=PackedByteArray()
+	bytes.resize(180000*52)
+	var rng:=RandomNumberGenerator.new()
+	rng.seed=1234
+	for i in range(0,bytes.size(),4): bytes.encode_u32(i,rng.randi())
+	# MessagePack uint32(180000), stride 52, bin32(9360000).
+	body=body.slice(0,at)+PackedByteArray([0xce,0x0,0x2,0xbf,0x20,0x34,0xc6,0x0,0x8e,0xd2,0x80])+bytes+body.slice(at+4)
+	var header:=shape.slice(0,offset-3)+PackedByteArray([0xce,0,0,0,0])
+	header.encode_u32(4,header.size()-8)
+	for i in 4: header[header.size()-1-i]=(body.size()>>(8*i))&255
+	var plain:=header+body
+	header[header.find(0xc2)]=0xc3
+	var compressed:=header+body.compress(FileAccess.COMPRESSION_ZSTD)
+	expect(compressed.size()>8*1048576,"large compressed fixture takes the spool path")
+	var plain_path:=make_zip("stream",{"vehicles/test/model.dae":plain})
+	var compressed_path:=make_zip("packed",{"vehicles/test/model.dae":compressed})
+	for i in 4:
+		var path:=compressed_path if i in [1,2] else plain_path
+		var pack:=Store.Pack.new()
+		var diag:=Store.Report.new()
+		var job:=Store.Pack.Job.new()
+		job.budget=(8 if i==2 else 32)*1048576
+		if not pack.open(path,"car",diag,"",job):
+			expect(false,diag.describe())
+			continue
+		var builder:=preload("res://mods/vehicle_builder.gd").new(pack)
+		var beam:=preload("res://mods/beam_config.gd").new()
+		expect(beam.read(pack,builder),"configure spooled shape")
+		if i==3: pack.job=MemoryPressure.new()
+		var parsed:=preload("res://mods/dae_reader.gd").new().read(pack,builder,beam,pack.models[0])
+		if i<2:
+			expect(parsed and builder.doc.nodes.size()==1,"spooled TSShape under 32 MiB budget "+diag.describe())
+		elif i==2: expect(not parsed and "Zstd" in diag.error and "МиБ" in diag.error,"report Zstd budget before allocation "+diag.describe())
+		else: expect(not parsed and "ОЗУ" in diag.error,"reject on live memory pressure "+diag.describe())
+		expect(not FileAccess.file_exists(work.path_join(".dae-working")),"spooled binary cleaned up")
 
 func test_forest() -> void:
 	var store:=Store.new(work.path_join("forest"))
@@ -269,6 +321,7 @@ func run() -> void:
 	await test_unsafe()
 	test_memory_pressure()
 	test_vehicle_shape()
+	test_shape_budget()
 	await test_forest()
 	print(checks," checks, ",failures," failures")
 	quit(1 if failures else 0)

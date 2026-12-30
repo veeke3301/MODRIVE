@@ -4,6 +4,7 @@ extends RefCounted
 const CHUNK:=256*1024
 var ranges:=[]
 var stream:FileAccess
+var binary:=false
 var temp:=""
 var pack
 var file:String
@@ -40,12 +41,9 @@ func open(source,path:String) -> PackedByteArray:
 	if not stream: return PackedByteArray()
 	# Cached TSShape data sometimes retains the source extension. The file
 	# has already passed the ZIP stream checks. Never scan binary data as XML.
-	if stream.get_8()==31:
-		if size>mini(preload("res://mods/cdae_reader.gd").MAX_BYTES,pack.job.budget/4) or not pack.job.headroom(size*4):
-			return invalid("Размер CDAE или свободная память",0)
-		stream.seek(0)
-		return stream.get_buffer(size)
+	binary=stream.get_8()==31
 	stream.seek(0)
+	if binary: return PackedByteArray()
 	return index_xml(size)
 
 func invalid(reason:String,offset:int) -> PackedByteArray:

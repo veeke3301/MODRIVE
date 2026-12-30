@@ -2,21 +2,47 @@ extends RefCounted
 ## Restricted MessagePack reader for TSShape v31. No extension/object decoding.
 ## Header metadata is bounded separately. Binary vectors stay as typed buffers.
 var data:PackedByteArray
+var disk:FileAccess
+var length:=0
+var base:=-1
+var text_bytes:=0
 var at:=0
 var valid:=true
 var scratch:=PackedByteArray()
 var tokens:=0
 
-func _init(bytes:PackedByteArray):
+func _init(bytes:PackedByteArray,file:FileAccess=null):
 	data=bytes
+	disk=file
+	length=disk.get_length() if disk else data.size()
 	scratch.resize(8)
 
+func block(start:int,size:int) -> PackedByteArray:
+	if not valid or start<0 or size<0 or size>length-start:
+		valid=false
+		return PackedByteArray()
+	if size==0: return PackedByteArray()
+	if not disk: return data.slice(start,start+size)
+	if base>=0 and start>=base and start+size<=base+data.size():
+		return data.slice(start-base,start-base+size)
+	if disk.get_position()!=start: disk.seek(start)
+	var out:=disk.get_buffer(size)
+	if out.size()!=size: valid=false
+	return out
+
 func unsigned(width:int) -> int:
-	if not valid or at>data.size()-width:
+	if not valid or at>length-width:
 		valid=false
 		return 0
+	var pos:=at
+	if disk:
+		if base<0 or at<base or at+width>base+data.size():
+			data=block(at,mini(16384,length-at))
+			base=at
+			if not valid: return 0
+		pos-=base
 	var n:=0
-	for i in width: n=(n<<8)|data[at+i]
+	for i in width: n=(n<<8)|data[pos+i]
 	at+=width
 	return n
 
@@ -73,10 +99,11 @@ func string() -> String:
 	if tag>=0xa0 and tag<0xc0: n=tag-0xa0
 	elif tag>=0xd9 and tag<=0xdb: n=unsigned(1<<(tag-0xd9))
 	else: valid=false
-	if not valid or n>4096 or n>data.size()-at:
+	if not valid or n>4096 or n>length-at:
 		valid=false
 		return ""
-	var raw:=data.slice(at,at+n)
+	var raw:=block(at,n)
+	text_bytes+=n
 	at+=n
 	var value:=raw.get_string_from_utf8()
 	if value.to_utf8_buffer()!=raw: valid=false
@@ -111,12 +138,18 @@ func metadata(depth:=0) -> Variant:
 	if (tag>=0xa0 and tag<0xc0) or tag in [0xd9,0xda,0xdb]: return string()
 	return integer()
 
-func vector(stride:int,limit:int,keep:=true) -> PackedByteArray:
+# Validate count, stride, MessagePack byte count and file bounds for all
+# vectors. Retain offsets only until the active configuration chooses a mesh.
+func span(stride:int,limit:int) -> Vector2i:
 	var size:=count(limit)*stride
 	if integer()!=stride: valid=false
 	var tag:=unsigned(1)
-	if tag<0xc4 or tag>0xc6 or unsigned(1<<(tag-0xc4))!=size or size>data.size()-at:
+	if tag<0xc4 or tag>0xc6 or unsigned(1<<(tag-0xc4))!=size or size>length-at:
 		valid=false
-	if not valid: return PackedByteArray()
+	if not valid: return Vector2i.ZERO
 	at+=size
-	return data.slice(at-size,at) if keep else PackedByteArray()
+	return Vector2i(at-size,size)
+
+func vector(stride:int,limit:int,keep:=true) -> PackedByteArray:
+	var bounds:=span(stride,limit)
+	return block(bounds.x,bounds.y) if keep else PackedByteArray()

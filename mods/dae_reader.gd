@@ -155,6 +155,8 @@ func convert_document() -> bool:
 	if pack.byte_size(file)>=mini(8388608,pack.job.budget/4):
 		spool=preload("res://mods/dae_stream.gd").new()
 		raw=spool.open(pack,file)
+		if spool.binary:
+			return preload("res://mods/cdae_reader.gd").new().read(pack,builder,config,file,raw,spool.stream)
 	else: raw=pack.bytes(file)
 	if raw.is_empty(): return report.fail("Не удалось прочитать структуру DAE · "+file)
 	if raw[0]==31:
