@@ -96,6 +96,17 @@ func test_terrain_material() -> void:
 	expect(surface.normal_enabled and surface.detail_enabled and surface.uv2_scale.y==.5 and mesh.surface_get_arrays(0)[Mesh.ARRAY_TEX_UV2]!=null,"detail strength vector and material UV2 survive terrain build")
 	var wall:=paint.material("surface",false,false)
 	expect(wall.albedo_texture!=null and wall.albedo_texture==paint.images.get("wrapper/assets/common/wall.png"),"shared assets by exact path, distinct terrain and static materials")
+	# Only a registered full-map raster overrides the PBR tile length.
+	level.side=32
+	level.step=2
+	level.terrain.minimapImage="levels/demo/art/tint.png"
+	level.terrain_materials.surface.diffuseSize=64
+	level.terrain_materials.surface.baseColorBaseTexSize=4
+	surface=Materials.new(level).material("surface")
+	expect(surface.uv1_scale.x*level.side*level.step==1.0 and surface.uv2_scale.y==.5,"one minimap projection over the full raster, detail scale preserved")
+	level.terrain.minimapImage="levels/demo/art/wall.png"
+	expect(Materials.new(level).material("surface").uv1_scale.y==.25,"ordinary tiled PBR texture retains its own scale")
+	level.terrain_materials.surface.diffuseSize=8
 	level.terrain.clear()
 	paint=Materials.new(level)
 	surface=paint.material("surface")

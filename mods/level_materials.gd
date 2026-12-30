@@ -249,6 +249,12 @@ func material(name:String,road:=false,terrain:=true,source:Dictionary={},base:="
 		var uses_base:bool=color_file!="" and color_file==resolve(desc.get("baseColorBaseTex"),origin)
 		var size_field="baseColorBaseTexSize" if uses_base else "diffuseSize"
 		var repeat_size:float=level.positive(desc.get(size_field,desc.get("diffuseSize")),8,200000)
+		# A single orthophoto may also be the level minimap. If the classic
+		# diffuse size agrees with the full grid, honour that registration
+		# even when the PBR field describes the raster's pixel dimensions.
+		var extent:float=level.side*level.step
+		if uses_base and extent>0 and is_equal_approx(level.positive(desc.get("diffuseSize"),0,200000),extent) and color_file==resolve(level.terrain.get("minimapImage"),origin):
+			repeat_size=extent
 		m.uv1_scale=Vector3(1/repeat_size,1/repeat_size,1)
 		var color_strength:=strength(spec.get("baseColorDetailStrength",desc.get("baseColorDetailStrength")),.25 if desc.get("detailMap") else 0.0)
 		var normal_strength:=strength(spec.get("normalDetailStrength",desc.get("normalDetailStrength")),0.0)
