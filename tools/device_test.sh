@@ -136,6 +136,12 @@ launch_game() {
   if grep -E 'SCRIPT ERROR:|FATAL EXCEPTION|Failed to load script|SHADER ERROR:|Program linking failed|shader failed to compile' "$out/runtime.log"; then exit 1; fi
 }
 
+stage_fixture() {
+  local target="/sdcard/Download/MODRIVE-$2.zip"
+  adb push "$RUNNER_TEMP/fixture/$1.zip" "$target"
+  adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file://$target"
+}
+
 check_apk() {
   local file=$1
   out="evidence/$2"
@@ -149,9 +155,16 @@ check_apk() {
   wait_for_screen 1280 720
   if [[ "$2" == candidate ]]; then
     python3 tests/fixtures.py "$RUNNER_TEMP/fixture"
-    adb push "$RUNNER_TEMP/fixture/beam.zip" /sdcard/Download/MODRIVE-test.zip
-    adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/MODRIVE-test.zip
-    launch_game --import-zip
+    stage_fixture beam test
+    # Retest pins an already released binary via TEST_APK_VERSION. The
+    # current source build can still carry the previous version number.
+    case "${TEST_APK_VERSION:-}" in
+      0.0.[1-7]-alpha) launch_game --import-zip ;;
+      *)
+        stage_fixture desert map
+        launch_game --import-map --import-zip
+        ;;
+    esac
     out=evidence/candidate-restored
     mkdir -p "$out"
     adb shell am force-stop "$package"
@@ -162,8 +175,7 @@ check_apk() {
     adb shell am force-stop "$package"
     out=evidence/candidate-terrain
     mkdir -p "$out"
-    adb push "$RUNNER_TEMP/fixture/device_map.zip" /sdcard/Download/MODRIVE-test.zip
-    adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/MODRIVE-test.zip
+    stage_fixture device_map test
     launch_game --import-terrain
 
     # Start with a clean garage on this run's disposable CI emulator only.
@@ -173,8 +185,7 @@ check_apk() {
     out=evidence/candidate-rig
     mkdir -p "$out"
     sha256sum "$file" | tee "$out/apk.sha256"
-    adb push "$RUNNER_TEMP/fixture/uniform.zip" /sdcard/Download/MODRIVE-test.zip
-    adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/MODRIVE-test.zip
+    stage_fixture uniform test
     launch_game --rig
   else
     launch_game

@@ -1,14 +1,13 @@
 extends Node
 const Coupe = preload("res://game/coupe.gd")
 const Stage = preload("res://game/stage.gd")
-const Circuit = preload("res://game/circuit.gd")
 const Driver = preload("res://game/driver.gd")
 const Store = preload("res://mods/mod_store.gd")
 const Dashboard = preload("res://ui/dashboard.gd")
-const DEFAULTS := {"car":"builtin_car","map":"builtin_map","interior":"builtin_none"}
-const NAMES := {"builtin_car":"VECTOR 01","builtin_map":"Полигон 01","builtin_none":"Без салона"}
+const DEFAULTS := {"car":"builtin_car","map":"","interior":"builtin_none"}
+const NAMES := {"builtin_car":"VECTOR 01","":"Выбрать карту","builtin_none":"Без салона"}
 var browser:=preload("res://app/mod_browser.gd").new()
-var settings := {"distance_m":Stage.DEFAULT_DISTANCE,"maximum":false,"quality":1,"limit":60,"fps":false,"paint":0,"car":"builtin_car","map":"builtin_map","interior":"builtin_none"}
+var settings := {"distance_m":Stage.DEFAULT_DISTANCE,"maximum":false,"quality":1,"limit":60,"fps":false,"paint":0,"car":"builtin_car","map":"","interior":"builtin_none"}
 var store := Store.new()
 var ui := Dashboard.new()
 var picker := FileDialog.new()
@@ -73,13 +72,19 @@ func normalize() -> void:
 		if id!=DEFAULTS[key] and (store.status(id) or (store.catalog[id].type!=key and not (key=="car" and store.catalog[id].type=="interior"))):
 			settings[key] = DEFAULTS[key]
 
+	if not settings.map:
+		for id in list_content("map"):
+			if not store.status(id):
+				settings.map=id
+				break
+
 func title(id:String) -> String:
 	if NAMES.has(id): return NAMES[id]
 	return store.catalog.get(id,{}).get("name",id)
 
 func list_content(kind:String) -> Array:
 	var ids := []
-	if kind!="all": ids.append(DEFAULTS[kind])
+	if kind!="all" and kind!="map": ids.append(DEFAULTS[kind])
 	for id in store.catalog:
 		if kind=="all" or store.catalog[id].type==kind: ids.append(id)
 	return ids
@@ -164,6 +169,7 @@ func add_result(source:String, id:String) -> void:
 	var filename:=source.uri_decode().get_file().replace("\n"," ").replace("\r"," ")
 	if not filename or filename.begins_with("msf:"): filename=title(id) if id else "Файл"
 	var state:="Установлен" if id else "Ошибка"
+	if id and store.last_report.partial: state="Установлен частично"
 	var summary:="• "+state+" · "+filename.left(80)
 	var details:=store.last_report.describe()
 	if id and (id.begins_with("dae_car_") or id.begins_with("kn5_car_")):
@@ -191,10 +197,10 @@ func _exit_tree() -> void:
 func play() -> void:
 	if driver or busy: return
 	var road:Node3D
-	if settings.map=="builtin_map":
-		road=Circuit.new()
-		road.build()
-	elif store.labels.get_value("choice",settings.map,{}).get("level",false):
+	if not settings.map:
+		ui.show_screen("maps")
+		return
+	if store.labels.get_value("choice",settings.map,{}).get("level",false):
 		loading_map=true
 		browser.start_queue([settings.map])
 		import_queue.clear()

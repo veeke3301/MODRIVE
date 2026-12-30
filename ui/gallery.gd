@@ -49,7 +49,8 @@ func grid() -> void:
 	else:
 		u.button("import",Rect2(right-215,y+15,215,64),"Добавить",true,"plus",21)
 		u.search.position=Vector2(x,y+104)
-		u.search.size=Vector2(w-495,60)
+		u.search.size=Vector2(w-700,60)
+		u.button("filter_kind",Rect2(right-684,y+104,190,60),b.TABS[b.category],false,"",19)
 		u.button("sort",Rect2(right-478,y+104,234,60),b.SORT[b.sort_index],false,"",19)
 	if entries and not b.replacement:
 		var more:bool=entries.any(func(c):return c.kind!="model" and not c.duplicate and not c.selected) if review else entries.any(func(c):return not b.selected.has(c.id))
@@ -117,6 +118,7 @@ func card(area:Rect2,item:Dictionary,review:bool,index:int) -> void:
 		u.symbol(item.kind,Vector2(p.x+34,p.y+341),Ink.MUTED,.85)
 		u.label(p.x+61,p.y+348,type_name,19,Ink.MUTED,Ink.Bold,width*.54-56)
 	var state:=String.humanize_size(item.bytes)
+	if not review and b.store.labels.get_value("partial",item.id,false): state="Частично"
 	if dim: state="Уже есть" if review else "Отключён"
 	elif not review and b.store.status(item.id): state="Недоступен"
 	u.label(p.x+width*.56,p.y+348,state,18,RED if dim else Ink.MUTED,Ink.Text,width*.44-18,HORIZONTAL_ALIGNMENT_RIGHT)
@@ -183,7 +185,8 @@ func completed() -> void:
 		if i>=4: continue
 		var line:float=y+258+51*i
 		u.symbol(kind,Vector2(x+52,line-7),Ink.MUTED,.85)
-		u.label(x+94,line,u.app.title(id),22,Ink.WHITE,Ink.Bold,w-366)
+		var partial:bool=b.store.labels.get_value("partial",id,false)
+		u.label(x+94,line,("Частично · " if partial else "")+u.app.title(id),22,RED if partial else Ink.WHITE,Ink.Bold,w-366)
 		u.label(right-216,line,u.KIND[kind],18,Ink.MUTED,Ink.Text,182,HORIZONTAL_ALIGNMENT_RIGHT)
 	if b.installed.size()>4: u.label(x+94,y+471,"И ещё "+str(b.installed.size()-4),19,Ink.MUTED)
 	if not single and playable: u.label(x,y+576,"Для заезда берётся первая установленная модель каждого типа.",20,Ink.MUTED,Ink.Text,w)

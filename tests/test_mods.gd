@@ -100,6 +100,14 @@ func run() -> void:
 	ui.activate("paint:2")
 	expect(app.settings.paint==2 and app.car.paint.albedo_color.is_equal_approx(Color(Coupe.COLORS[2])),"paint selection")
 	ui.activate("home")
+	app.settings.map="builtin_map"
+	app.normalize()
+	ui.activate("play")
+	expect(ui.screen=="maps" and not app.driver and not app.list_content("map"),"empty garage prompts to import a map")
+	expect(app.store.install(dir.path_join("field.zip"),"map")=="field","install test road")
+	app.normalize()
+	expect(app.settings.map=="field","first installed map selected")
+	ui.show_screen("home")
 	ui.activate("play")
 	for i in 30:
 		await physics_frame
@@ -113,6 +121,8 @@ func run() -> void:
 	expect(ui.touches.is_empty() and app.driver.stopped,"pause resets controls")
 	ui.activate("leave")
 	expect(ui.screen=="home" and app.driver==null and app.car!=null,"return to studio")
+	Store.Storage.remove(app.store,["field"])
+	app.normalize()
 	# Exercise the file dialog callback with real fixtures. Android's system picker
 	# itself needs a device. test.sh isolates user:// from the owner's garage.
 	if OS.get_environment("XDG_DATA_HOME")==dir.path_join("userdata"):
@@ -225,6 +235,11 @@ func test_browser(app,dir:String) -> void:
 	expect(ui.screen=="complete" and b.installed.size()==2 and b.failed==0,"two selected items installed")
 	await touch(ui,"mods")
 	expect(ui.search.visible and b.library.size()==5 and b.total_bytes>0,"installed cards and storage")
+	await touch(ui,"filter_kind")
+	expect(b.filtered and b.filtered.all(func(c):return c.kind=="car"),"filter cars")
+	await touch(ui,"filter_kind")
+	expect(b.filtered and b.filtered.all(func(c):return c.kind=="map"),"filter maps")
+	for step in 3: await touch(ui,"filter_kind")
 	await touch(ui,"sort")
 	expect(b.sort_index==1,"sort control")
 	await app.import_file(source)

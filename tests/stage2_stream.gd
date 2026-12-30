@@ -95,6 +95,9 @@ func run() -> void:
 	check_tiles()
 	var app=load("res://app/Main.tscn").instantiate()
 	root.add_child(app)
+	var fixtures:=OS.get_cmdline_user_args()[0]
+	expect(app.store.install(fixtures.path_join("field.zip"),"map")=="field","install camera test level")
+	app.normalize()
 	app.play()
 	await process_frame
 	await process_frame

@@ -78,6 +78,7 @@ func show_screen(target:String) -> void:
 	if target=="mods" and screen not in ["manage","delete","report","alignment"]:
 		app.browser.selected.clear()
 		app.browser.query=""
+		app.browser.category=0
 		search.text=""
 	if target=="import" and screen!="review": app.browser.replacement=""
 	screen = target
@@ -355,7 +356,7 @@ func panel() -> void:
 			else:
 				label(x,y+36,"Доступно карт"+"  ·  "+str(ids.size()),21,MUTED)
 			if not ids:
-				label(x,y+168,"Модов пока нет",27)
+				label(x,y+168,"Добавьте карту для заезда" if selection=="map" else "Модов пока нет",27)
 				label(x,y+213,"Выберите архив или модель с устройства.",20,MUTED,Text,w)
 			var limit := 4
 			page = clampi(page,0,maxi(0,ceili(float(ids.size())/limit)-1))

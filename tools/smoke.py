@@ -114,14 +114,16 @@ def green_car(frame, bounds=(650,215,705,395)):
     return sum(g > 48 and g > r*1.35 and g > b*1.18 for r,g,b in pixels)/len(pixels) > .045
 
 
-def pick_zip():
+def pick_zip(fixture="test"):
     """Only touch DocumentsUI on the fresh, isolated CI emulator."""
     import re
     import xml.etree.ElementTree as ET
+    wanted = 'modrive-'+fixture
+    prefix = 'picker-map' if fixture == 'map' else 'picker'
     drawer = downloads = selected = False
     for attempt in range(10):
         time.sleep(2)
-        (OUT/f'picker-{attempt}.png').write_bytes(adb('exec-out', 'screencap', '-p', binary=True))
+        (OUT/f'{prefix}-{attempt}.png').write_bytes(adb('exec-out', 'screencap', '-p', binary=True))
         focus = adb('shell','dumpsys','activity','activities')
         line = next((s for s in focus.splitlines() if 'mCurrentFocus=' in s), '')
         if selected and APP in line and any(APP in s and ('topResumedActivity=' in s or 'mResumedActivity' in s) for s in focus.splitlines()):
@@ -129,7 +131,7 @@ def pick_zip():
         try:
             adb('shell','uiautomator','dump','/sdcard/picker.xml')
             xml = adb('exec-out','cat','/sdcard/picker.xml')
-            (OUT/f'picker-{attempt}.xml').write_text(xml)
+            (OUT/f'{prefix}-{attempt}.xml').write_text(xml)
             root = ET.fromstring(xml)
             if selected and any(n.get('package')==APP for n in root.findall('node')):
                 return
@@ -146,7 +148,7 @@ def pick_zip():
             target = find(lambda n:n['text'].lower() in {'select','open','ok'} or
                           n['resource-id'].endswith(('/action_menu_select','/button1')))
         else:
-            target = find(lambda n:'modrive-test' in n['text'].lower())
+            target = find(lambda n:wanted in n['text'].lower())
             if target:
                 selected = True
             elif not downloads:
@@ -163,7 +165,25 @@ def pick_zip():
             print('DocumentsUI', target['text'], target['content-desc'], target['bounds'])
             x0,y0,x1,y1=map(int,re.findall(r'\d+',target['bounds']))
             adb('shell','input','tap',(x0+x1)//2,(y0+y1)//2)
-    raise RuntimeError('Could not select the local fixture via DocumentsUI')
+    raise RuntimeError(f'Could not select {wanted}.zip via DocumentsUI')
+
+
+def import_map(empty_maps):
+    # Play in a fresh profile must lead back to the same empty map list.
+    capture('empty_maps', lambda f: not home_visible(f) and
+            difference(f, empty_maps, (82,158,494,565)) < .07)
+    tap(310,700)
+    capture('choose_map', lambda f: orange(f, (112,660,544,55)) > .50)
+    tap(346,682)
+    pick_zip('map')
+    first = (424,261,33,31)
+    capture('map_review', lambda f: orange(f, (1040,686,320,51)) > .45 and
+            orange(f, first) > .36, 65)
+    tap(1168,712)
+    capture('map_installed', lambda f: orange(f, (1004,671,358,55)) > .45 and
+            orange(f, first) < .24 and orange(f, (60,672,270,54)) < .20, 60)
+    # "Начать заезд" must persist the imported map for the restored launch.
+    tap(1168,712)
 
 
 def import_zip():
@@ -260,12 +280,16 @@ if '--rig' in sys.argv:
     sys.exit(0)
 for name, x, y in [('garage',225,335), ('maps',225,415), ('mods',225,495),
                    ('settings',225,575), ('import',1250,66)]:
-    section(name, x, y)
+    frame = section(name, x, y)
+    if name == 'maps':
+        empty_maps = frame
     tap(92,100)
     capture('return_'+name, home_visible)
 adb('shell', 'input', 'swipe', int(width*0.78), height//2, int(width*0.43), height//2, 650)
 capture('rotated', lambda f: home_visible(f) and difference(f, menu, (480,244,877,395)) > 0.055)
 tap(220,225)
+if '--import-map' in sys.argv:
+    import_map(empty_maps)
 track = capture('track', lambda f: orange(f, (1250,610,108,124))>0.38 and
                 difference(f, menu, (100,110,1200,530)) > 0.42, 60)
 tap(1342,66)
@@ -273,8 +297,11 @@ bonnet = capture('bonnet', lambda f: difference(f, track, (435,292,575,330)) > 0
 # Hold the gas pedal. Verify both the speed display and the road in front of the car.
 x, y = round(1310*width/1440), round(680*height/810)
 adb('shell', 'input', 'swipe', x, y, x, y, 3000)
+# Include the roadside silhouettes. The imported straight has uniform
+# asphalt with repeating dashed lines that can appear in the same position.
+scenery = (100,210,1240,250) if '--import-map' in sys.argv else (260,370,920,190)
 capture('moving', lambda f: difference(f, bonnet, (605,657,126,69)) > 0.025 and
-        difference(f, bonnet, (260,370,920,190)) > 0.04)
+        difference(f, bonnet, scenery) > 0.04)
 tap(90,65)
 capture('pause', lambda f: orange(f, (555,374,328,52))>0.45)
 tap(720,494)

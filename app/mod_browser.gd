@@ -4,7 +4,7 @@ const Thumb=preload("res://app/thumbnail.gd")
 const Storage=preload("res://mods/storage.gd")
 const Placement=preload("res://mods/placement.gd")
 const PAGE:=3
-const SORT:=["Сначала новые","По названию","По размеру"]
+const SORT:=["По типу и дате","По названию","По размеру"]
 const KINDS:=["car","interior","map"]
 var app
 var ui
@@ -15,6 +15,9 @@ var filtered:=[]
 var pictures:={}
 var total_bytes:=0
 var sort_index:=0
+const FILTERS:=["","car","map","interior","library"]
+const TABS:=["Все типы","Автомобили","Карты","Салоны","Текстуры"]
+var category:=0
 var query:=""
 var selected:={}
 var focused:=""
@@ -55,8 +58,9 @@ func refresh() -> void:
 
 func filter() -> void:
 	if previewing: interrupt_preview()
-	filtered=library.filter(func(item):return query.is_empty() or item.title.to_lower().contains(query.to_lower()))
+	filtered=library.filter(func(item):return (not category or item.kind==FILTERS[category]) and (query.is_empty() or item.title.to_lower().contains(query.to_lower())))
 	filtered.sort_custom(func(a,b):
+		if sort_index==0 and a.kind!=b.kind: return FILTERS.find(a.kind)<FILTERS.find(b.kind)
 		if sort_index==0 and a.date!=b.date: return a.date>b.date
 		if sort_index==2 and a.bytes!=b.bytes: return a.bytes>b.bytes
 		return a.title.naturalnocasecmp_to(b.title)<0)
@@ -227,6 +231,7 @@ func commit() -> void:
 	cards.clear()
 	store.discard()
 	if replacement and installed: restore_selection([replacement])
+	elif installed: app.normalize()
 	replacement=""
 	app.busy=false
 	app.save()
@@ -355,6 +360,11 @@ func handle(action:String) -> bool:
 					if on: selected[item.id]=true
 					else: selected.erase(item.id)
 		"commit": commit()
+		"filter_kind":
+			category=(category+1)%FILTERS.size()
+			selected.clear()
+			ui.page=0
+			filter()
 		"sort":
 			sort_index=(sort_index+1)%3
 			ui.page=0
