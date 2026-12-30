@@ -26,7 +26,7 @@ jobs:
           set -euo pipefail
           run="$(jq -er .run docs/preview.json)"
           version="$(cat VERSION)"
-          [[ "$run" =~ ^[0-9]+$ && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-alpha)?$ ]]
+          [[ "$run" =~ ^[0-9]+$ && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-alpha(\.[1-9][0-9]*)?)?$ ]]
           gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run" > "$RUNNER_TEMP/run.json"
           jq -e '.head_branch=="main" and .event=="push" and .path==".github/workflows/android.yml"' "$RUNNER_TEMP/run.json"
           test "$(jq -r .head_sha "$RUNNER_TEMP/run.json")" = "$(jq -er .commit docs/preview.json)"

@@ -26,7 +26,7 @@ jobs:
       - id: version
         run: |
           version="$(cat VERSION)"
-          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-alpha)?$ ]]
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-alpha(\.[1-9][0-9]*)?)?$ ]]
           echo "version=$version" >> "$GITHUB_OUTPUT"
       - name: Install pinned Godot editor and Android export templates
         run: bash tools/install_ci.sh
@@ -72,7 +72,7 @@ jobs:
   # The device must exercise the signed artifact before any release is created.
   alpha:
     needs: [verify, device]
-    if: github.ref == 'refs/heads/main' && endsWith(needs.verify.outputs.version, '-alpha')
+    if: github.ref == 'refs/heads/main' && contains(needs.verify.outputs.version, '-alpha')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -98,11 +98,11 @@ jobs:
           echo "" >> notes.md
           echo "[Журнал проверки Android 15](https://github.com/$GH_REPO/actions/runs/$GITHUB_RUN_ID)" >> notes.md
           gh release create "$tag" "build/MODRIVE-$VERSION-arm64.apk" build/SHA256SUMS \
-            --target "$GITHUB_SHA" --prerelease --title "MODRIVE ${VERSION%-alpha} Alpha" --notes-file notes.md
+            --target "$GITHUB_SHA" --prerelease --title "MODRIVE $VERSION · Android ARM64" --notes-file notes.md
 
   release:
     needs: [verify, device]
-    if: github.ref == 'refs/heads/main' && !endsWith(needs.verify.outputs.version, '-alpha')
+    if: github.ref == 'refs/heads/main' && !contains(needs.verify.outputs.version, '-alpha')
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
