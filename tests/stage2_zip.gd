@@ -76,7 +76,42 @@ func descriptors(encoded:String, start:int, width:int) -> void:
 		damaged[start+offset] ^= 1
 		check(damaged,false,label+" corrupt +%d" % offset)
 
+func unicode_names() -> void:
+	# Two headers, one legacy code page alias and a UTF-8 Unicode Path field.
+	var raw:=PackedByteArray([0x8e])+"ar.dae".to_ascii_buffer()
+	var unicode:="Оar.dae"
+	var extra:=PackedByteArray([0x75,0x70,13,0,1,0,0,0,0])+unicode.to_utf8_buffer()
+	extra.encode_u32(5,0x4bf25541)
+	expect(Archive.unicode_path(raw,extra)==unicode,"Unicode Path v1")
+	expect(not Archive.unicode_path(raw,extra+extra),"ambiguous Unicode Path")
+	var damaged:=extra.duplicate()
+	damaged[5]^=1
+	expect(not Archive.unicode_path(raw,damaged),"legacy filename CRC")
+	var traversal:=extra.slice(0,9)+"../a.dae".to_ascii_buffer()
+	expect(not Archive.unicode_path(raw,traversal),"unsafe Unicode path")
+	var disguised:=extra.slice(0,9)+"Оar.exe".to_utf8_buffer()
+	expect(not Archive.entry_name(raw,disguised,0),"Unicode path changes extension")
+	for mismatch in [false,true]:
+		var data:=Marshalls.base64_to_raw(TINY)
+		var central:=data.decode_u32(data.size()-6)
+		var local:=data.slice(0,30)+raw+extra+data.slice(37,central)
+		var directory:=data.slice(central,central+46)+raw+extra
+		local.encode_u16(28,extra.size())
+		directory.encode_u16(30,extra.size())
+		if mismatch: local[37+9+2]=98
+		var end:=data.slice(data.size()-22)
+		end.encode_u32(12,directory.size())
+		end.encode_u32(16,local.size())
+		var file:=FileAccess.create_temp(FileAccess.READ_WRITE,"unicode","zip")
+		file.store_buffer(local+directory+end)
+		file.flush()
+		var archive:=Archive.new()
+		var report:=Report.new()
+		var opened:=archive.open(file.get_path(),file,Job.new(),report)
+		expect(not opened if mismatch else opened and archive.read(unicode,1)=="x".to_ascii_buffer(),"matching Unicode records "+report.describe())
+
 func _init() -> void:
+	unicode_names()
 	budgets()
 	check(Marshalls.base64_to_raw(SEEKABLE),true,"ZIP64 local header")
 	descriptors(STREAMED,88,8)

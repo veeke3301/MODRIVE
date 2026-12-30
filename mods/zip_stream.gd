@@ -22,6 +22,44 @@ static func safe_name(s:String) -> bool:
 		if part in ["",".",".."] or part.ends_with(" ") or part.ends_with("."): return false
 	return true
 
+# Info-ZIP Unicode Path (0x7075). Legacy bytes are only an alias within
+# the archive. Check their CRC, structure and suffix before using the UTF-8 name.
+static func unicode_path(raw:PackedByteArray,extra:PackedByteArray) -> String:
+	var p:=0
+	var result:=""
+	while p+4<=extra.size():
+		var end:=p+4+extra.decode_u16(p+2)
+		if end>extra.size(): return ""
+		if extra.decode_u16(p)==0x7075:
+			if result or end-p<10 or end-p>1033 or extra[p+4]!=1: return ""
+			var crc:=U32
+			for b in raw:
+				crc^=b
+				for bit in 8: crc=(crc>>1)^(0xedb88320 if crc&1 else 0)
+			if (crc^U32)!=extra.decode_u32(p+5): return ""
+			var bytes:=extra.slice(p+9,end)
+			result=bytes.get_string_from_utf8()
+			if bytes!=result.to_utf8_buffer() or not safe_name(result): return ""
+		p=end
+	return result if p==extra.size() else ""
+
+static func entry_name(raw:PackedByteArray,extra:PackedByteArray,flags:int) -> String:
+	if 0 in raw: return ""
+	if not (flags&0x800) and extra.has(0x75) and extra.has(0x70):
+		var name:=unicode_path(raw,extra)
+		if name:
+			var legacy:=raw.get_string_from_ascii()
+			if not safe_name(legacy) or legacy.ends_with("/")!=name.ends_with("/"): return ""
+			var old:=legacy.split("/")
+			var parts:=name.split("/")
+			if old.size()!=parts.size(): return ""
+			for i in old.size():
+				if old[i].get_extension().to_lower()!=parts[i].get_extension().to_lower(): return ""
+				if old[i].to_utf8_buffer().size()==old[i].length() and old[i]!=parts[i]: return ""
+			return name
+	var utf8:=raw.get_string_from_utf8()
+	return utf8 if raw==utf8.to_utf8_buffer() else ""
+
 func open(file:String, src:FileAccess, task, diagnostics, file_limit:=MAX_FILES) -> bool:
 	path=file
 	job=task
@@ -65,6 +103,7 @@ func open(file:String, src:FileAccess, task, diagnostics, file_limit:=MAX_FILES)
 	if not job.headroom(index_bytes): return report.fail("Недостаточно свободной ОЗУ для каталога ZIP.")
 	src.seek(offset)
 	var seen := {}
+	var aliases:={}
 	var regions := []
 	for i in count:
 		if job.cancelled(): return report.fail("Импорт отменён.")
@@ -81,11 +120,16 @@ func open(file:String, src:FileAccess, task, diagnostics, file_limit:=MAX_FILES)
 		var next := src.get_position()+n+extra_len+h.decode_u16(32)
 		if n<1 or n>1024 or next>limit: return report.fail("Повреждён путь в ZIP.")
 		var raw := src.get_buffer(n)
-		var name := raw.get_string_from_utf8()
+		var extra:=src.get_buffer(extra_len)
+		var name:=entry_name(raw,extra,flags)
 		var key := name.trim_suffix("/").to_lower()
-		if raw.size()!=n or raw!=name.to_utf8_buffer() or not safe_name(name) or seen.has(key):
+		if raw.size()!=n or extra.size()!=extra_len or not safe_name(name) or seen.has(key):
 			return report.fail("Небезопасный путь, кодировка или дубликат в ZIP · "+name.left(100))
 		seen[key]=true
+		if not flags&0x800:
+			var alias:=raw.get_string_from_ascii().trim_suffix("/").to_lower()
+			if aliases.has(alias): return report.fail("Дубликат исходного имени ZIP · "+name.left(100))
+			aliases[alias]=true
 		var extension:=key.get_extension()
 		if not name.ends_with("/"):
 			if extension in BLOCKED:
@@ -93,7 +137,7 @@ func open(file:String, src:FileAccess, task, diagnostics, file_limit:=MAX_FILES)
 			if extension in SCRIPTS:
 				report.warn("Скрипты мода не загружаются и не выполняются.")
 		var vals := [h.decode_u32(24),h.decode_u32(20),h.decode_u32(42)]
-		if U32 in vals and not extend_sizes(src.get_buffer(extra_len),vals):
+		if U32 in vals and not extend_sizes(extra,vals):
 			return report.fail("Некорректные размеры ZIP64 · "+name)
 		var expanded:int=vals[0]
 		var packed:int=vals[1]
@@ -104,7 +148,14 @@ func open(file:String, src:FileAccess, task, diagnostics, file_limit:=MAX_FILES)
 		var local := src.get_buffer(30)
 		if local.size()!=30 or local.decode_u32(0)!=0x04034b50 or local.decode_u16(6)!=flags or local.decode_u16(8)!=method or local.decode_u16(26)!=n or src.get_buffer(n)!=raw:
 			return report.fail("Заголовки ZIP не совпадают · "+name)
-		var start := pos+30+n+local.decode_u16(28)
+		var local_len:=local.decode_u16(28)
+		var start := pos+30+n+local_len
+		if name.to_utf8_buffer()!=raw:
+			# Require both headers to agree on a non-UTF8 alias. Read at most
+			# one bounded extra field, and restore the cursor for ZIP64 sizes.
+			if local_len>4096 or start>offset-packed or unicode_path(raw,src.get_buffer(local_len))!=name:
+				return report.fail("Заголовки Unicode ZIP не совпадают · "+name)
+			src.seek(pos+30+n)
 		if start>offset-packed: return report.fail("Неполный файл ZIP · "+name)
 		# Bit 3 permits placeholders until the data descriptor. Otherwise
 		# 0xffffffff refers to a ZIP64 field, never an unchecked wildcard.
