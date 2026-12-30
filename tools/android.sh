@@ -3,8 +3,10 @@ set -euo pipefail
 umask 077
 cd "$(dirname "$0")/.."
 version="$(cat VERSION)"
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-alpha)?$ ]]
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-alpha(\.[1-9][0-9]*)?)?$ ]]
 grep -Fxq "config/version=\"$version\"" project.godot
+code="$(sed -n 's/^version\/code=//p' export_presets.cfg)"
+[[ "$code" =~ ^[1-9][0-9]*$ ]]
 grep -Fxq "version/name=\"$version\"" export_presets.cfg
 : "${ANDROID_HOME:?Set ANDROID_HOME to the SDK root}"
 export PATH="$ANDROID_HOME/build-tools/36.1.0:$PATH"
@@ -32,7 +34,7 @@ apksigner sign --ks "$work/signing.jks" --ks-key-alias "$MODRIVE_ALIAS" --ks-pas
 apksigner verify --verbose --print-certs "$work/$file" | tee "$work/signature"
 zipalign -c -P 16 4 "$work/$file"
 aapt2 dump badging "$work/$file" > "$work/metadata"
-grep -F "package: name='org.modrive.sandbox'" "$work/metadata" | grep -F "versionName='$version'"
+grep -F "package: name='org.modrive.sandbox'" "$work/metadata" | grep -F "versionName='$version'" | grep -F "versionCode='$code'"
 grep -Fx "native-code: 'arm64-v8a'" "$work/metadata"
 aapt2 dump xmltree --file AndroidManifest.xml "$work/$file" > "$work/manifest"
 grep -F "android.intent.action.MAIN" "$work/manifest"

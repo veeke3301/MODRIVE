@@ -68,3 +68,15 @@ G65 проверен повторно на предоставленном ZIP, �
 | Kwairk Helly | [vogon/bustleton-auto-bng](https://github.com/vogon/bustleton-auto-bng/tree/6c4004a58adae42e551005c90bedc2924ac5dd6e), MIT для репозитория, Camshaft Software Ltd CC BY-NC-SA 4.0 в DAE. Только локальный некоммерческий тест. | a5bd8fe3ab025a4381bef7940c92d36597911f007ec936eccc1c759219597d69 |
 | Flieuwn Schoasp AWD | Тот же источник и ограничения, flieuwn_schoasp.zip. | 5864b8681025b5dd9a5123e65979f58fc3520ffc723d5a6dd5711b4aae95c1a2 |
 | MagliasinaNG 3.7, magliaso_pura_v3.7.zip | [wintrymichi](https://github.com/wintrymichi/magliasinaNG/releases/tag/v3.7), те же условия локальной проверки. | e48745181e5b7e9d837fbd50103490e77592e2ea005a8c0efe1ebcffc5c3beb2 |
+
+### Дополнительные локальные проверки 0.0.7 Alpha, сборка 2
+
+Архивы использованы только для локальной диагностики в рабочей среде. Страницы для идентификации версий перечислены ниже. Право включать эти ресурсы в игру не подтверждено. В GitHub и APK нет файлов модов, обложек или кадров с их содержимым. Расходы 0 ₽.
+
+| Образец | Страница | SHA-256 исходного ZIP |
+| --- | --- | --- |
+| ПАЗ Vector NEXT 7.6 | [PlayGround](https://www.playground.ru/beamng_drive/file/beamng_drive_vector_next_7_6-1902546) | 12c4c770e638778236b48ef912b7970b3ef13e2d3ad4cf2c950d3de29ff9b87d |
+| Lexus LX 570 | [PlayGround](https://www.playground.ru/beamng_drive/file/beamng_drive_lexus_lx_570_cb_2_0_rework-1773588) | 6805e5f13e6b9a1fb1a4038da4713636108e67630f5f019cbc0600b6fd47249e |
+| Lada Priora | [BeamNG](https://www.beamng.com/threads/lada-priora-vaz-2170.61390/) | 4e4253d6e813ea2e37985c864b9dcd62600c50c6380adbf5cf6a45496c650b2d |
+| MAN TGS | [BeamNG](https://www.beamng.com/threads/man-tgs-fixed-0-38.108706/) | 92349d0d5ecf256d4ca85eeef04cb472bea6ab8bb3a81dc32979e2647101ec6c |
+| Russian Province Town 3.0 | [PlayGround](https://www.playground.ru/beamng_drive/file/beamng_drive_karta_russian_province_town_v3_0-1256467) | 81121affd0f0012e1209f191319ff9fbb10710dc4d9f7ffc8863bbac5b59ed6f |
