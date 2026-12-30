@@ -4,7 +4,7 @@
 
 [Ход разработки](PROGRESS.md) · [Выпуски и APK](https://github.com/veeke3301/MODRIVE/releases) · [Сборки Android](https://github.com/veeke3301/MODRIVE/actions/workflows/android.yml) · [Формат модов](docs/MODS.md) · [Сборка и тесты](docs/BUILD.md)
 
-[Скачать 0.0.7 Alpha для Android ARM64](https://github.com/veeke3301/MODRIVE/releases/download/v0.0.7-alpha/MODRIVE-0.0.7-alpha-arm64.apk) · [SHA-256](https://github.com/veeke3301/MODRIVE/releases/download/v0.0.7-alpha/SHA256SUMS). Ключ отличается от 0.0.6. До удаления предыдущей версии сохраните оригиналы модов отдельно.
+[Скачать 0.0.7 Alpha, сборку 2 для Android ARM64](https://github.com/veeke3301/MODRIVE/releases/download/v0.0.7-alpha.2/MODRIVE-0.0.7-alpha.2-arm64.apk) · [SHA-256](https://github.com/veeke3301/MODRIVE/releases/download/v0.0.7-alpha.2/SHA256SUMS). Ключ отличается от первой 0.0.7 Alpha. До удаления предыдущей версии сохраните оригиналы модов отдельно.
 
 В сборке 2 сохранён демонстрационный автомобиль VECTOR 01. Для первого заезда установите карту из своего ZIP. Без установленной карты кнопка «Играть» открывает список карт. После импорта нового контента в гараже выбираются автомобиль и салон, в разделе «Карты» — локация. Менеджер модов показывает состояние зависимостей и позволяет отключать пакеты. Установленные файлы хранятся внутри приложения. Сохраняйте оригиналы отдельно на случай переустановки.
 

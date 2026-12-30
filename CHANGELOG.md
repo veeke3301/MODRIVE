@@ -1,6 +1,6 @@
 # MODRIVE · история изменений
 
-Для сборки 2 добавлены сценарий проверки частных ZIP в двух процессах и проверка Android versionCode при экспорте. Код кандидата [7966bac](https://github.com/veeke3301/MODRIVE/commit/7966bac91f68a00584e860d96c97d8b5a5e44416).
+Для сборки 2 добавлены сценарий проверки частных ZIP в двух процессах и проверка Android versionCode при экспорте. [Выпуск в GitHub Releases](https://github.com/veeke3301/MODRIVE/releases/tag/v0.0.7-alpha.2) · код сборки [7966bac](https://github.com/veeke3301/MODRIVE/commit/7966bac91f68a00584e860d96c97d8b5a5e44416).
 
 ## 0.0.7 Alpha · сборка 2 · versionCode 9
 
