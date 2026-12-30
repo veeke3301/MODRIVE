@@ -1,6 +1,6 @@
 extends "res://ui/instruments.gd"
 const Coupe = preload("res://game/coupe.gd")
-const KIND := {"car":"Автомобиль","map":"Карта","interior":"Салон","library":"Текстуры"}
+const KIND := {"model":"Выбрать тип","car":"Автомобиль","map":"Карта","interior":"Салон","library":"Текстуры"}
 const TITLES := {"garage":"Гараж","maps":"Карты","mods":"Менеджер модов","settings":"Настройки","import":"Импортировать мод","report":"Журнал импорта"}
 const NAV := ["garage","maps","mods","settings"]
 const HOVER := Color(1,1,1,0.11)
@@ -343,9 +343,8 @@ func panel() -> void:
 			label(x,y+260,"ZIP    /    GLB    /    DAE    /    KN5",21,WHITE)
 			label(x,y+304,"Распаковывать архивы вручную не нужно.",19,MUTED,Text,w)
 			var split:float=(w-10)*.5
-			button("download",Rect2(x,y+320,w,62),"Скачать карту Bussage Open  ·  298 МБ",false,"",19)
-			button("options",Rect2(x,y+395,split,64),"Дополнительно",false,"settings",20)
-			button("details" if app.import_details else "mods",Rect2(x+split+10,y+395,split,64),"Журнал импорта" if app.import_details else "Мои моды",false,"",20)
+			button("options",Rect2(x,y+354,split,64),"Дополнительно",false,"settings",20)
+			button("details" if app.import_details else "mods",Rect2(x+split+10,y+354,split,64),"Журнал импорта" if app.import_details else "Мои моды",false,"",20)
 			button("open",Rect2(x,y+480,w,82),"Выбрать файл",true,"plus",23)
 		_:
 			var selection := "map" if screen=="maps" else ("interior" if interior_tab else "car")

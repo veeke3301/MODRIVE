@@ -19,6 +19,7 @@ var materials:={}
 var terrain_materials:={}
 var roads:=[]
 var props:=[]
+var forest:=preload("res://mods/level_forest.gd").new()
 var spawns:=[]
 var metadata_bytes:=0
 var node_count:=0
@@ -80,6 +81,13 @@ func resolve(value,base:="") -> String:
 		path=folder+path
 	if not path.begins_with(folder) and not path.begins_with(prefix+"art/") and not path.begins_with(prefix+"assets/"): return ""
 	return pack.lookup.get(path,"")
+
+func resolve_shape(value,base:="") -> String:
+	if not value is String or value.get_extension().to_lower() not in ["dae","cdae"]: return ""
+	var path:=resolve(value,base)
+	if path: return path
+	var alt:=".dae" if value.get_extension().to_lower()=="cdae" else ".cdae"
+	return resolve(value.get_basename()+alt,base)
 
 func parse(text:String) -> Dictionary:
 	var json:=JSON.new()
@@ -151,14 +159,13 @@ func index_object(record:Dictionary,source:="",pose:=Transform3D.IDENTITY) -> vo
 					var rot:=AXES.inverse()*pose.basis.orthonormalized()*rotation(record.get("rotationMatrix"))*AXES
 					record["rotationMatrix"]=[rot.x.x,rot.x.y,rot.x.z,rot.y.x,rot.y.y,rot.y.z,rot.z.x,rot.z.y,rot.z.z]
 				spawns.append(record)
+		"forest":
+			if not prefab_stack: forest.enabled=true
+		"tsforestitemdata":
+			forest.define(self,record,source)
 		"tsstatic":
-			var file:=resolve(record.get("shapeName"),source.get_base_dir())
-			var ref:=str(record.get("shapeName",""))
-			# A level can name a DAE when only its cached version ships.
-			if not file and ref.get_extension().to_lower() in ["dae","cdae"]:
-				var other:=".dae" if ref.get_extension().to_lower()=="cdae" else ".cdae"
-				file=resolve(ref.get_basename()+other,source.get_base_dir())
-			if file.get_extension().to_lower() in ["dae","cdae"]:
+			var file:=resolve_shape(record.get("shapeName"),source.get_base_dir())
+			if file:
 				var scale=record.get("scale",[1,1,1])
 				if not Pack.vector_ok(scale):
 					skipped_object("Некорректный масштаб TSStatic")
@@ -199,7 +206,7 @@ func index_object(record:Dictionary,source:="",pose:=Transform3D.IDENTITY) -> vo
 		_:
 			# Report classes that affect the visible/drivable world; gameplay-only
 			# waypoints/triggers are intentionally not run or interpreted.
-			if clazz in ["forest","groundcover","waterblock","waterplane","river","pointlight","spotlight","prefabv2","beamngvehicle"]:
+			if clazz in ["groundcover","waterblock","waterplane","river","pointlight","spotlight","prefabv2","beamngvehicle"]:
 				skipped_object("Неподдерживаемый класс · "+clazz)
 
 func index_road(record:Dictionary,solid:bool,pose:Transform3D) -> void:
@@ -362,7 +369,7 @@ func index_materials(file:String) -> void:
 func legacy_roads(file:String) -> void:
 	materials.merge(legacy.read_level(pack,file),false)
 
-func read(source,dir:String,staging:bool) -> bool:
+func read(source,dir:String,staging:bool,collect_forest:=true) -> bool:
 	pack=source
 	folder=pack.choice.folder
 	info=parse(read_text(resolve("info.json")))
@@ -386,8 +393,15 @@ func read(source,dir:String,staging:bool) -> bool:
 		if pack.report.error or pack.job.cancelled(): return false
 	if not files:
 		var main:=resolve("main.level.json")
-		if main: index_scene(main)
-	else:
+		if main: files.append(main)
+		else:
+			# Only read scene records identified by the archive inventory, within
+			# the selected root. Do not treat other JSON assets as scene graphs.
+			for relative in pack.choice.get("scenes",[]):
+				if not relative is String or not relative.ends_with(".json"): continue
+				var scene:String=pack.lookup.get(folder+relative,"")
+				if scene and scene not in files: files.append(scene)
+	if files:
 		files.sort()
 		for i in files.size():
 			pack.job.step("Объекты карты · %d / %d"%[i+1,files.size()],45+int(10*i/files.size()))
@@ -457,5 +471,6 @@ func read(source,dir:String,staging:bool) -> bool:
 			if layers: pack.report.warn("Имена слоёв TER восстановлены из .terrain.json.")
 		if layers.size()!=count: pack.report.warn("Неполная таблица материалов TER.")
 	if not layers: pack.report.warn("Имена слоёв TER не определены.")
+	if collect_forest and not forest.read(self): return false
 	pack.job.step("Рельеф %d × %d м"%[side*step,side*step],82)
 	return not pack.report.error

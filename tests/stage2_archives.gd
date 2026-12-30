@@ -158,32 +158,40 @@ func test_rollback() -> void:
 	expect(not FileAccess.file_exists(orphan) and reopened.catalog.has(id),"recover after interruption")
 	reopened.shutdown()
 
-class Response:
-	var chunks:=[]
-	func get_response_body_length(): return -1
-	func get_status(): return HTTPClient.STATUS_BODY if chunks else HTTPClient.STATUS_CONNECTED
-	func poll(): return OK
-	func read_response_body_chunk(): return chunks.pop_front()
-
-func test_download() -> void:
-	var download=preload("res://mods/map_download.gd").new()
-	var target:=work.path_join(".download-test")
-	var cdn:="https://release-assets.githubusercontent.com/asset?key=1"
-	expect(download.redirect(["location: "+cdn])==cdn,"trusted release redirect")
-	for bad in ["http://release-assets.githubusercontent.com/file","https://release-assets.githubusercontent.com.example.org/file","file:///tmp/test","https://example.org"]:
-		expect(not download.redirect(["Location: "+bad]),"reject unrelated redirect")
-	expect(not download.copy("https://example.org",target,Store.Report.new()),"no arbitrary URLs")
-	var asset:={"bytes":4,"sha":"test".sha256_text()}
-	for body in ["test","tes","test!","fail"]:
-		var response:=Response.new()
-		response.chunks=[body.left(2).to_utf8_buffer(),body.substr(2).to_utf8_buffer()]
-		var diag:=Store.Report.new()
-		var job=preload("res://mods/map_download.gd").new()
-		var ok:bool=job.receive(response,target,asset,DirAccess.open(work),diag)
-		expect(ok==(body=="test") and (job.fingerprint==asset.sha if ok else not diag.error.is_empty() and not job.fingerprint),"check download length and SHA "+body)
-		DirAccess.remove_absolute(target)
-	download.cancel()
-	expect(not download.copy("Bussage Open.zip",target,Store.Report.new()) and not FileAccess.file_exists(target),"cancel before network")
+func test_forest() -> void:
+	var store:=Store.new(work.path_join("forest"))
+	var cards:=await store.inspect(fixtures.path_join("forest.zip"),self)
+	expect(cards.size()==1 and cards[0].kind=="map","local Forest and CDAE produce one map")
+	if not cards: return
+	var id:=await store.install_choice(cards[0],self,"",true)
+	expect(not id.is_empty(),"install TER, Forest and CDAE")
+	if not id:
+		print(store.last_report.describe())
+		return
+	var world=await store.load_level_async(id,self)
+	expect(world!=null,"reload installed Forest")
+	if not world: return
+	var level=world.props.level
+	var forest=level.forest
+	expect(forest.count==4098 and forest.blocks.size()==2,"stream Forest4 across chunk and block boundaries")
+	expect(forest.invalid==1 and forest.outside==1 and forest.unavailable==1,"skip malformed, out-of-bounds and absent models")
+	var key:=Vector2i(2,2)
+	var file:String=level.folder+"tree.cdae"
+	var groups:Dictionary=forest.instances(key,level.pack.job,level.pack.report)
+	expect(groups.has(0) and groups[0].size()==4098 and groups[0][0].origin==Vector3(-4,8,4) and groups[0][0].basis.get_scale().is_equal_approx(Vector3.ONE*1.5),"preserve source axes and scale")
+	var template:Dictionary=world.props.models.get(file,{})
+	expect(template and template.meshes.size()==1 and template.dedicated!=null,"CDAE visible and authored collision meshes are separate")
+	if template:
+		var mesh:ArrayMesh=template.meshes[0]
+		var arrays:=mesh.surface_get_arrays(0)
+		expect(mesh.get_aabb().size.x==2 and template.dedicated.get_faces().size()==3 and template.dedicated.get_faces()[1].x==-1,"dedicated collider is smaller than the visible mesh")
+		expect(arrays[Mesh.ARRAY_TEX_UV].size()==3 and arrays[Mesh.ARRAY_COLOR].size()==3 and mesh.surface_get_material(0).vertex_color_use_as_albedo,"vertex colours and UVs")
+	expect(world.props.forest_placements==4098,"render grouped instances")
+	expect(not world.props.model(level.folder+"broken.cdae") and not level.pack.report.error,"truncated CDAE is isolated")
+	world.props.release(key)
+	expect(not world.props.residents.has(file) and not world.props.models.has(file),"release off-page Forest geometry")
+	world.free()
+	store.shutdown()
 
 func _init() -> void: call_deferred("run")
 
@@ -195,6 +203,6 @@ func run() -> void:
 	await test_limits()
 	await test_rollback()
 	await test_unsafe()
-	test_download()
+	await test_forest()
 	print(checks," checks, ",failures," failures")
 	quit(1 if failures else 0)

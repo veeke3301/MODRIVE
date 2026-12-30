@@ -365,6 +365,50 @@ package("mesa.zip", {folder+"road.ter":ter, folder+"info.json":'{"title":"Mesa"}
         folder+"sign.dae":sign, folder+"items.level.json":"\n".join(map(json.dumps,scene))})
 package("bad_ter.zip", {folder+"road.ter":ter[:12]})
 
+
+# A tiny original, uncompressed v31 object with a separate collision mesh.
+# Test data uses only MessagePack fixed values and binary vectors.
+def test_cdae():
+    def vec(size, data=b''):
+        assert len(data) % size == 0
+        return bytes((len(data)//size, size, 0xc4, len(data))) + data
+
+    objects = b''.join(struct.pack('<6i', i, 1, i, -1, -1, -1) for i in range(2))
+    bounds = bytes((0x96, 0, 0, 0, 2, 1, 1))
+    center = bytes((0x93, 1, 0, 0))
+    body = bytes((0, 0, 2, 2)) + center + bounds
+    body += b''.join(vec(s, objects if i == 1 else b'') for i, s in enumerate(
+        (20, 24, 4, 4, 4, 4, 8, 12, 8, 12, 4, 12, 12, 8, 12, 8, 12, 8, 52)))
+    body += b'\x02\xa4leaf\xa7Colmesh\x02'
+    for span in (2, 1):
+        body += b'\x00\x01\x01\xff' + bounds + center + b'\x02'
+        body += vec(12, struct.pack('<9f', 0, 0, 0, span, 0, 0, 0, 1, 0))
+        body += vec(8, struct.pack('<6f', 0, 0, 1, 0, 0, 1)) + vec(8)
+        body += vec(4, bytes((50, 150, 100, 255))*3)
+        body += vec(12, struct.pack('<3f', 0, 0, 1)*3) + vec(1)
+        body += vec(12, struct.pack('<3I', 0, 3, 0)) + vec(4, struct.pack('<3I', 0, 1, 2))
+        body += vec(16) + b'\x03\x00'
+    body += b'\x00\x01\xa4leaf' + bytes(6)
+    meta = b'\x82\xabcompression\xc2\xa8bodysize\xcd' + struct.pack('>H', len(body))
+    return struct.pack('<II', 31, len(meta)) + meta + body
+
+
+shape = test_cdae()
+tree = json.dumps(dict(type='tree', pos=[4, 4, 8], scale=1.5))
+package('forest.zip', {
+    folder+'road.ter': ter,
+    folder+'items.level.json': '\n'.join(map(json.dumps, scene[:2]+[{'class': 'Forest'}])),
+    folder+'art/forest/managedItemData.json': json.dumps({
+        'tree': {'shapeFile': '/levels/mesa/tree.dae'}, 'missing': {'shapeFile': 'absent.dae'}}),
+    folder+'tree.cdae': shape, folder+'broken.cdae': shape[:-2],
+    folder+'forest/tree.forest4.json': '\r\n'.join([tree]*4097+['{}', '{"type":"tree","pos":[900,900,0]}', tree]),
+    folder+'forest/missing.forest4.json': tree})
+# Drive the signed APK on an identifiable test terrain after importing a car.
+package('device_map.zip', {
+    folder+'road.ter': ter, folder+'items.level.json': '\n'.join(map(json.dumps, scene[:2])),
+    folder+'main.materials.json': json.dumps({'Sand': {'class': 'TerrainMaterial',
+        'internalName': 'Sand', 'baseColorFactor': [0.85, 0.012, 0.75, 1]}})})
+
 # A miniature +Z-forward vehicle with named front and rear groups.
 (OUT/'small_gt.glb').write_bytes(glb(.4,.55,.72, scenes=[dict(nodes=[0,1])],
     nodes=[dict(name='wheel_FL', mesh=0, translation=[0,0,.2]),

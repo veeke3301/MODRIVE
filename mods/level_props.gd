@@ -1,5 +1,5 @@
 extends RefCounted
-## One shared model and collision data per local DAE. Only nearby placements enter the tree.
+## One shared model and collision data per local DAE/CDAE. Only nearby placements enter the tree.
 const Cdae=preload("res://mods/cdae_reader.gd")
 const Dae=preload("res://mods/dae_reader.gd")
 const Report=preload("res://mods/mod_diagnostics.gd")
@@ -14,6 +14,8 @@ var current:ArrayMesh
 var collision_faces:=PackedVector3Array()
 var remaining:=0
 var placements:=0
+var forest_placements:=0
+var colored:={}
 var triangles:=0
 var active:={}
 var owners:={}
@@ -134,7 +136,8 @@ static func make_tangents(pos:PackedVector3Array,normals:PackedVector3Array,uv:P
 	return result
 
 func surface(label:String,pos:PackedVector3Array,normals:PackedVector3Array,uv:PackedVector2Array,indices:PackedInt32Array,mat:Dictionary) -> bool:
-	var charge:=pos.size()*36+indices.size()*20
+	if (normals and normals.size()!=pos.size()) or (uv and uv.size()!=pos.size()): return false
+	var charge:=pos.size()*(52 if mat.has("colors") else 36)+indices.size()*20
 	var cap:=int(level.pack.job.limits.get("polygons",0))
 	if cap>0 and triangles+indices.size()/3>cap:
 		return level.pack.report.fail("Превышен предел треугольников окружения · %d."%cap)
@@ -173,7 +176,12 @@ func surface(label:String,pos:PackedVector3Array,normals:PackedVector3Array,uv:P
 		for i in pos.size():
 			colors[i]=Color8(tint[4*i],tint[4*i+1],tint[4*i+2],tint[4*i+3])
 		arrays[Mesh.ARRAY_COLOR]=colors
-		paint.vertex_color_use_as_albedo=true
+		# A non-coloured surface can use the same material. Leave it intact.
+		if not colored.has(paint):
+			var copy:=paint.duplicate() as StandardMaterial3D
+			copy.vertex_color_use_as_albedo=true
+			colored[paint]=copy
+		paint=colored[paint]
 	current.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES,arrays)
 	current.surface_set_material(current.get_surface_count()-1,paint)
 	return true
@@ -277,4 +285,60 @@ func build(chunk:Node3D,key:Vector2i,collision:=true) -> void:
 					level.pack.report.warn("Нет геометрии для коллизии · "+str(entry[0]).get_file().left(96))
 				for shape in template.visible_shapes: add_collider(parent,pose,shape)
 		placements+=1
-	if level is Object and level.get("forest"): level.forest.build(self,chunk,key,collision)
+	if level is Object and level.get("forest") and level.forest.count: build_forest(chunk,key,collision)
+
+func build_forest(parent:Node3D,key:Vector2i,collision:=true) -> void:
+	var pack=level.pack
+	var rows:Dictionary=level.forest.instances(key,pack.job,pack.report)
+	var room:=mini(32*1048576,pack.job.budget/16)
+	var colliders:StaticBody3D
+	for id in rows:
+		if pack.report.error or pack.job.cancelled(): return
+		var descriptor:Dictionary=level.forest.shapes[id]
+		var template:=model(descriptor.file)
+		if not template: continue
+		if world_id!=0: retain_forest(descriptor.file,key)
+		var poses:Array=rows[id]
+		var shapes:=[]
+		var center:=Vector3.ZERO
+		if collision:
+			var mode:String=descriptor.mode
+			if mode=="bounds" and template.has_bounds:
+				var box:=BoxShape3D.new()
+				box.size=template.bounds.size.max(Vector3.ONE*.001)
+				center=template.bounds.get_center()
+				shapes.append(box)
+			elif mode in ["dedicated","collision mesh"] and template.dedicated:
+				shapes.append(template.dedicated)
+			elif mode in ["collision mesh","visible mesh","visible mesh final"]:
+				if template.visible_shapes.is_empty():
+					for mesh in template.meshes:
+						var shape:ConcavePolygonShape3D=mesh.create_trimesh_shape()
+						if shape:
+							shape.backface_collision=true
+							template.visible_shapes.append(shape)
+				shapes=template.visible_shapes
+		var cost:int=template.meshes.size()*(2048+poses.size()*128)+shapes.size()*poses.size()*2048
+		if cost>room or not pack.job.headroom(cost):
+			pack.report.warn("Forest · мало памяти для плотного участка "+str(key))
+			continue
+		room-=cost
+		for mesh in template.meshes:
+			var batch:=MultiMesh.new()
+			batch.transform_format=MultiMesh.TRANSFORM_3D
+			batch.mesh=mesh
+			batch.instance_count=poses.size()
+			for i in poses.size(): batch.set_instance_transform(i,poses[i])
+			var part:=MultiMeshInstance3D.new()
+			part.multimesh=batch
+			parent.add_child(part)
+		for shape in shapes:
+			if not colliders:
+				colliders=StaticBody3D.new()
+				parent.add_child(colliders)
+			for pose in poses:
+				var collider:=CollisionShape3D.new()
+				collider.shape=shape
+				collider.transform=pose.translated_local(center)
+				colliders.add_child(collider)
+		if template.meshes or shapes: forest_placements+=poses.size()

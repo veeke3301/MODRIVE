@@ -92,7 +92,7 @@ func run() -> void:
 	driver.brake=true
 	for i in 160: await physics_frame
 	var stopped:=driver.is_on_floor() and absf(driver.speed)<.1
-	print("distance=",max_dist," speed_peak=",peak," contact=",contact,"/210 crossings=",crossings," stopped=",stopped," props=",map.props.placements," tiles=",map.lod.tiles.size()," images=",map.materials.images.size()," center=",map.center)
+	print("distance=",max_dist," speed_peak=",peak," contact=",contact,"/210 crossings=",crossings," stopped=",stopped," forest_index=",map.props.level.forest.count," forest_drawn=",map.props.forest_placements," props=",map.props.placements," tiles=",map.lod.tiles.size()," images=",map.materials.images.size()," center=",map.center)
 	driver.reset()
 	for i in 60: await physics_frame
 	var reset_ok:=driver.is_on_floor() and driver.position.distance_to(pose.origin)<1.5

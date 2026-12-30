@@ -39,7 +39,7 @@ func test_unknown() -> void:
 	var zip:=make_zip("road_model",{"mesh.dae":body,"diffuse.png":PackedByteArray([0])})
 	for path in [zip,fixtures.path_join("direct.dae")]:
 		var cards:=await store.inspect(path,self)
-		expect(cards.size()==1 and cards[0].kind=="model" and not cards[0].locked,"DAE does not imply a car")
+		expect(cards.size()==1 and cards[0].kind=="model" and not cards[0].locked and not cards[0].selected,"DAE does not imply a car")
 		if cards.size()==1:
 			var c:Dictionary=cards[0]
 			c.kind="map"
@@ -92,6 +92,13 @@ func test_flat() -> void:
 		var map:=store.load_mod(id) if id else null
 		expect(map and map.has_meta("spawn"),"flat TER creates a playable surface")
 		if map: map.free()
+	store.discard()
+	var custom:=make_zip("custom",{"doc/road.ter":terrain,"doc/scene.json":'{"class":"TerrainBlock","terrainFile":"road.ter","squareSize":3}'})
+	var selected:=await store.inspect(custom,self)
+	var installed:=await store.install_choice(selected[0],self) if selected.size()==1 else ""
+	var world=store.load_mod(installed) if installed else null
+	expect(world and world.terrain.step==3,"identified custom JSON scenes are also loaded at runtime")
+	if world: world.free()
 	store.discard()
 	var terrain_only:=make_zip("ter-only",{"One/land.ter":terrain,"Two/land.ter":terrain,"One/props/sign.dae":body,"Two/tree.dae":body})
 	var two:=await store.inspect(terrain_only,self)

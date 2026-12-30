@@ -258,7 +258,7 @@ func prepare(source:String, kind:String, task, choice:={}, replace:="", preview:
 	task.step("Распаковка и чтение модели",50)
 	if pack.choice.get("level",false):
 		var level:=Level.new()
-		if not level.read(pack,scratch,true): return result
+		if not level.read(pack,scratch,true,not preview): return result
 		result["level"]=level
 		if not preview:
 			result["roads"]=World.prepare_roads(level)
@@ -357,13 +357,13 @@ func inspect_file(source:String,bundle:Bundle) -> Array:
 		item.choice["format"]=item.ext
 		item.choice["cover"]=item.cover
 		item.duplicate=existing(item)!=""
-		item.selected=not item.duplicate
+		item.selected=item.kind!="model" and not item.duplicate
 	bundle.task.step("Каталог готов",100)
 	return found
 
-func inspect(source:String,tree:SceneTree,download:Job=null) -> Array:
+func inspect(source:String,tree:SceneTree) -> Array:
 	if job: return []
-	job=download if download else Job.new(maximum,limits)
+	job=Job.new(maximum,limits)
 	last_report=Report.new()
 	worker=Thread.new()
 	var result:=[]
@@ -400,7 +400,10 @@ func preview_plan(item:Dictionary,task) -> Dictionary:
 					var factor:=minf(1,448.0/maxi(dim.x,dim.y))
 					if factor<1: image.resize(maxi(1,int(dim.x*factor)),maxi(1,int(dim.y*factor)))
 					return {"image":image}
-	if item.kind=="library": return {}
+	if item.kind in ["library","model"]: return {}
+	# Automatic thumbnails must not trigger a second full conversion of
+	# a large archive. Explicit installation always uses the normal reader.
+	if FileAccess.get_size(item.source)>mini(task.budget/2,128*1048576): return {}
 	return prepare(item.source,item.kind,task,item.choice,"",true)
 
 func preview(item:Dictionary,tree:SceneTree) -> Variant:

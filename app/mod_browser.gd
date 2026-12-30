@@ -1,6 +1,5 @@
 extends Node
 ## A review owns the temporary copies until install, cancel or exit.
-const Download=preload("res://mods/map_download.gd")
 const Thumb=preload("res://app/thumbnail.gd")
 const Storage=preload("res://mods/storage.gd")
 const Placement=preload("res://mods/placement.gd")
@@ -131,7 +130,7 @@ func _process(_delta:float) -> void:
 		previewing=false
 		return
 
-func inspect_files(paths:PackedStringArray,download:Download=null) -> void:
+func inspect_files(paths:PackedStringArray) -> void:
 	if app.busy or paths.is_empty(): return
 	start_queue(Array(paths))
 	await stop_preview()
@@ -143,20 +142,27 @@ func inspect_files(paths:PackedStringArray,download:Download=null) -> void:
 	var seen:={}
 	while app.import_queue:
 		var path:String=app.import_queue.pop_front()
-		var items:Array=await store.inspect(path,get_tree(),download)
+		var items:Array=await store.inspect(path,get_tree())
 		if not items:
 			failed+=1
 			app.add_result(path,"")
-		var single_car:bool=items.size()>1 and items.all(func(it):return it.choice.get("pc","") and it.choice.get("folder","")==items[0].choice.get("folder",""))
-		var picked:=false
+		var picked:={}
 		for c in items:
 			if cards.size()>=128: break
+			if replacement and c.kind=="model" and store.catalog[replacement].type in KINDS:
+				c.kind=store.catalog[replacement].type
+				c.id=store.Pack.identity(c.ext,c.kind,c.sha,c.choice)
 			if replacement and c.kind!=store.catalog[replacement].type: continue
 			if replacement and c.choice.has("manifest") and c.id!=replacement: continue
 			if seen.has(c.id): continue
 			seen[c.id]=true
-			c.selected=(not c.duplicate and not (single_car and picked)) if not replacement else cards.is_empty()
-			if c.selected: picked=true
+			# A mixed collection can contain more than one car with several
+			# trims. Each installed trim owns a full private copy of its ZIP.
+			if replacement: c.selected=cards.is_empty()
+			elif c.choice.get("pc",""):
+				var family:=JSON.stringify([c.source,c.choice.get("folder","")])
+				c.selected=c.selected and not picked.has(family)
+				if c.selected: picked[family]=true
 			cards.append(c)
 		if cards.size()>=128 and (app.import_queue or items.size()>1):
 			app.import_details.append("За один раз можно выбрать до 128 позиций.")
@@ -179,6 +185,9 @@ func checked() -> Array:
 
 func toggle_card(index:int) -> void:
 	var item:Dictionary=cards[index]
+	if item.kind=="model":
+		ui.note("Сначала нажмите «Выбрать тип» под моделью.")
+		return
 	if replacement:
 		for c in cards: c.selected=false
 		item.selected=true
@@ -189,6 +198,7 @@ func toggle_card(index:int) -> void:
 func change_kind(index:int) -> void:
 	var item:Dictionary=cards[index]
 	if item.locked or replacement: return
+	if item.kind=="model": item.tried=false
 	item.kind=KINDS[(KINDS.find(item.kind)+1)%KINDS.size()]
 	item.id=store.Pack.identity(item.ext,item.kind,item.sha,item.choice)
 	item.duplicate=store.existing(item)!=""
@@ -337,8 +347,8 @@ func handle(action:String) -> bool:
 		"category": change_kind(int(value))
 		"all":
 			if ui.screen=="review":
-				var on:=cards.any(func(c):return not c.duplicate and not c.selected)
-				for item in cards: item.selected=on and not item.duplicate
+				var on:=cards.any(func(c):return c.kind!="model" and not c.duplicate and not c.selected)
+				for item in cards: item.selected=on and item.kind!="model" and not item.duplicate
 			else:
 				var on:=filtered.any(func(c):return not selected.has(c.id))
 				for item in filtered:
@@ -367,10 +377,6 @@ func handle(action:String) -> bool:
 		"run_one": drive([focused])
 		"run_solo": drive([focused],true)
 		"solo": drive([value],true)
-		"download":
-			if ui.screen=="import":
-				replacement=""
-				inspect_files(["Bussage Open.zip"],Download.new(store.maximum))
 		"options": ui.show_screen("options")
 		"maximum":
 			store.maximum=not store.maximum

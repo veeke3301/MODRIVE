@@ -52,7 +52,7 @@ func grid() -> void:
 		u.search.size=Vector2(w-495,60)
 		u.button("sort",Rect2(right-478,y+104,234,60),b.SORT[b.sort_index],false,"",19)
 	if entries and not b.replacement:
-		var more:bool=entries.any(func(c):return not c.duplicate and not c.selected) if review else entries.any(func(c):return not b.selected.has(c.id))
+		var more:bool=entries.any(func(c):return c.kind!="model" and not c.duplicate and not c.selected) if review else entries.any(func(c):return not b.selected.has(c.id))
 		u.button("all",Rect2(right-226,y+104,226,60),"Выбрать все" if more else "Снять выбор",false,"",19)
 	var width:float=(w-40)/b.PAGE
 	for index in range(u.page*b.PAGE,mini(entries.size(),(u.page+1)*b.PAGE)):
@@ -72,6 +72,7 @@ func grid() -> void:
 	if review:
 		var hint:="Можно выбрать одну или несколько позиций"
 		if b.replacement: hint="Замена · "+u.app.title(b.replacement)
+		elif not count and entries.any(func(c):return c.kind=="model"): hint="Нажми «Выбрать тип» под моделью"
 		elif not count: hint="Выбери новые моды для установки"
 		u.label(start,foot+43,hint,20,Ink.MUTED,Ink.Text,right-390-start)
 		var caption:="Заменить" if b.replacement else "Установить  ·  "+str(count)
