@@ -99,9 +99,17 @@ func combine_maps(first:String, second:String, opacity:=false) -> int:
 	var count:=size.x*size.y
 	# Includes unpacked inputs, output and PNG encoder scratch. A pair of
 	# orthogonal 1 x N masks must not expand into an unbounded square.
-	if count>maxi(1,pack.job.budget/12) or count>image_limits.limit_pixels-packed_pixels or not pack.job.headroom(count*16):
+	var left:int=image_limits.limit_pixels-packed_pixels
+	if count>maxi(1,pack.job.budget/12) or left<1 or not pack.job.headroom(count*16):
 		report.warn("Не хватает памяти для объединения текстур · "+(second if second else first))
 		return -1
+	# Keep the mask on every surface when the combined pixel allowance
+	# cannot hold another full-size pair. Never resize the archive source.
+	if count>left:
+		while count>left:
+			size=Textures.reduce(size)
+			count=size.x*size.y
+		report.warn("По доступной памяти уменьшена маска до %d × %d · %s"%[size.x,size.y,(second if second else first).get_file()])
 	packed_pixels+=count
 	if a and a.get_size()!=size: a.resize(size.x,size.y,Image.INTERPOLATE_BILINEAR)
 	if b and b.get_size()!=size: b.resize(size.x,size.y,Image.INTERPOLATE_BILINEAR)
@@ -215,11 +223,15 @@ func build() -> PackedByteArray:
 	var header:=JSON.stringify(doc).to_utf8_buffer()
 	while header.size()%4: header.append(32)
 	var size:=28+header.size()+binary.size()
-	if size>pack.job.budget:
+	if pack.job.cancelled(): return PackedByteArray()
+	if size>pack.job.budget or not pack.job.headroom(size):
 		report.fail("Недостаточно памяти для сконвертированной модели.")
 		return PackedByteArray()
 	var glb:=PackedInt32Array([0x46546c67,2,size,header.size(),0x4e4f534a]).to_byte_array()
 	glb.append_array(header)
 	glb.append_array(PackedInt32Array([binary.size(),0x004e4942]).to_byte_array())
 	glb.append_array(binary)
+	if glb.size()!=size:
+		report.fail("Не удалось собрать полный буфер GLB.")
+		return PackedByteArray()
 	return glb

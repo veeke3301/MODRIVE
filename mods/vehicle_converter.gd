@@ -48,9 +48,17 @@ func stage(path:String,bytes:PackedByteArray,pack) -> bool:
 func load_scene(pack, directory:String, decoder, textures) -> Node3D:
 	var file:=cache_path(directory,pack)
 	if FileAccess.file_exists(file) and FileAccess.get_size(file)<=pack.job.budget:
+		if not pack.job.headroom(FileAccess.get_size(file)*2):
+			pack.report.fail("Недостаточно свободной ОЗУ для открытия модели из кэша.")
+			return null
 		var check:=preload("res://mods/mod_diagnostics.gd").new()
 		var scene:Node3D=decoder.convert(FileAccess.get_file_as_bytes(file),check,textures)
 		if scene: return scene
+		if pack.job.cancelled(): return null
+		if check.error==decoder.MEMORY_ERROR:
+			# Retrying conversion of an intact model would allocate even more.
+			pack.report.fail(check.error)
+			return null
 		pack.report.warn("Повреждён кэш. Модель восстановлена из исходного файла.")
 		textures.pixels=0
 	var bytes:=self.convert(pack)

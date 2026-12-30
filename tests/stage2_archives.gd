@@ -19,6 +19,9 @@ class BlockExtraction extends "res://mods/import_job.gd":
 		if stop: cancel()
 		return stop
 
+class MemoryPressure extends "res://mods/import_job.gd":
+	func headroom(_required:int) -> bool: return false
+
 class DiskFills extends "res://mods/import_job.gd":
 	var calls:=0
 	func fits_disk(_free:int,_size:int) -> bool:
@@ -158,6 +161,28 @@ func test_rollback() -> void:
 	expect(not FileAccess.file_exists(orphan) and reopened.catalog.has(id),"recover after interruption")
 	reopened.shutdown()
 
+func test_memory_pressure() -> void:
+	var store:=Store.new(work.path_join("pressure"))
+	var data:=fixture("car.glb")
+	var task:=MemoryPressure.new()
+	var pack:=Store.Pack.new()
+	pack.report=Store.Report.new()
+	pack.job=task
+	pack.manifest={"id":"local"}
+	var reader=store.assets.decoders.glb
+	var textures:=Store.Textures.new(task)
+	var state=reader.decode(data,pack.report,textures)
+	expect(not state and "ОЗУ" in pack.report.error,"memory lost between validation and GLTFDocument")
+	pack.report=Store.Report.new()
+	var cache:=store.vehicle.cache_path(store.directory,pack)
+	var output:=FileAccess.open(cache,FileAccess.WRITE)
+	output.store_buffer(data)
+	output.close()
+	var scene=store.vehicle.load_scene(pack,store.directory,reader,textures)
+	expect(not scene and "ОЗУ" in pack.report.error and FileAccess.get_file_as_bytes(cache)==data,"low memory must not damage or rebuild a sound cache")
+	if scene: scene.free()
+	store.shutdown()
+
 func test_forest() -> void:
 	var store:=Store.new(work.path_join("forest"))
 	var cards:=await store.inspect(fixtures.path_join("forest.zip"),self)
@@ -203,6 +228,7 @@ func run() -> void:
 	await test_limits()
 	await test_rollback()
 	await test_unsafe()
+	test_memory_pressure()
 	await test_forest()
 	print(checks," checks, ",failures," failures")
 	quit(1 if failures else 0)

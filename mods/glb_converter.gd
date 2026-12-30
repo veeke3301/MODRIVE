@@ -1,19 +1,30 @@
 extends RefCounted
 const CarParts=preload("res://mods/car_loader.gd")
 const MAX_ELEMENTS := 12000000
+const MEMORY_ERROR := "Недостаточно свободной ОЗУ для геометрии и текстур GLB. Закройте другие приложения и повторите импорт."
 
 func decode(data: PackedByteArray, report, textures) -> Variant:
 	var plan:={}
 	if not preflight(data,report,textures,plan): return null
+	# A validated input can be highly compressed. GLTFDocument allocates
+	# CPU mesh buffers and decoded images while the source is still live.
+	var required:int=(data.size()+plan.extra.size())*(3 if plan.rewrite else 2)
+	required+=textures.pixels*8+plan.elements*16
+	if textures.job.cancelled(): return null
+	if not textures.job.headroom(required):
+		report.fail(MEMORY_ERROR)
+		return null
+	var extras=plan.doc.asset.get("extras")
+	var eye=extras.get("modrive_eyes") if extras is Dictionary else null
 	if plan.rewrite: data=rebuild(data,plan)
+	plan.clear()
+	if textures.job.cancelled(): return null
 	var doc := GLTFDocument.new()
 	var state := GLTFState.new()
 	state.create_animations = false
 	if doc.append_from_buffer(data,"",state) != OK:
 		report.fail("Не удалось прочитать геометрию GLB.")
 		return null
-	var extras=plan.doc.asset.get("extras")
-	var eye=extras.get("modrive_eyes") if extras is Dictionary else null
 	return [doc,state,eye]
 
 func convert(data: PackedByteArray, report, textures) -> Node3D:
@@ -154,6 +165,7 @@ func plan_images(j:Dictionary, spans:Array, data, textures, report, plan:Diction
 		var target:=targets[i]
 		var pic:Image
 		if target!=Vector2i.ZERO:
+			if not textures.job.headroom(span.y-span.x+sizes[i].x*sizes[i].y*8): return report.fail(MEMORY_ERROR)
 			var bytes:PackedByteArray=data.slice(span.x,span.y)
 			if not bytes: return report.fail("Не удалось прочитать байты изображения GLB.")
 			pic=textures.decode(bytes,sizes[i])
@@ -263,6 +275,7 @@ func preflight(data, report, textures, plan:Dictionary) -> bool:
 			if not fits_mesh(part,j): return report.fail("Повреждены атрибуты или индексы GLB.")
 			if not part.has("material"): report.warn("Для поверхностей без материала применён нейтральный PBR.")
 			elif not index_ok(part.material,j.get("materials",[]).size()): return report.fail("GLB ссылается на отсутствующий материал.")
+	plan["elements"]=total
 	plan["doc"]=j
 	plan["bin_size"]=data.size()-end-8
 	if plan.bin_size%4: return report.fail("Некорректное выравнивание BIN.")

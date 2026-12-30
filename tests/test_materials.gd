@@ -117,6 +117,11 @@ func _init() -> void:
 	expect(missing.diffuse>=0 and "missing.png" in report.describe(),"fallback texture diagnostic")
 	expect(not beam.resolve("%2e%2e/art/lit.png","") and not beam.resolve("https://example.com/art/lit.png",""),"package only")
 	expect(writer.decode_image("broken.dds",dds(true).slice(0,150))==null,"short DDS")
+	var constrained:=Builder.new(pack)
+	constrained.image_limits.limit_pixels=4
+	var index:=constrained.combine_maps("","vehicles/sample/art/opacity.png",true)
+	expect(index>=0 and constrained.packed_pixels==4 and pixel(constrained,index).a8==128,"keep a separate opacity mask under a constrained cumulative pixel budget")
+	expect(constrained.combine_maps("","vehicles/sample/art/ao.png",true)<0,"exhausted mask budget cannot create another image")
 	pack.job.budget=96
 	expect(writer.combine_maps("vehicles/sample/art/metal.png","vehicles/sample/art/ao.png")==-1 and not report.error,"bounded optional textures")
 	DirAccess.remove_absolute(ProjectSettings.globalize_path(path))
