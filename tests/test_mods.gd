@@ -109,6 +109,7 @@ func run() -> void:
 	expect(app.settings.map=="field","first installed map selected")
 	ui.show_screen("home")
 	ui.activate("play")
+	while app.busy: await process_frame
 	for i in 30:
 		await physics_frame
 		if app.driver.is_on_floor(): break
@@ -152,9 +153,9 @@ func test_restore(app, dir:String) -> void:
 		app.free()
 		return
 	var car_id:String = cars[1]
-	app.choose(car_id,"car")
-	app.choose("field","map")
-	app.choose("seat","interior")
+	await app.choose(car_id,"car")
+	await app.choose("field","map")
+	await app.choose("seat","interior")
 	await app.import_file(dir.path_join("broken.glb"))
 	if app.ui.screen=="review": await app.browser.commit()
 	expect(not app.busy and app.store.last_report.error and app.store.catalog.size()==3,"failure leaves garage intact")
@@ -169,10 +170,12 @@ func test_restore(app, dir:String) -> void:
 	app.free()
 	var restored = load("res://app/Main.tscn").instantiate()
 	root.add_child(restored)
+	while restored.busy: await process_frame
 	for i in 3: await process_frame
 	expect(restored.settings.car==car_id and restored.settings.map=="field" and restored.settings.interior=="seat","garage selection survives restart")
 	var ui = restored.ui
 	tap_button(ui,"play")
+	while restored.busy: await process_frame
 	for i in 4: await process_frame
 	if not restored.driver:
 		expect(false,"restored setup starts a drive")
@@ -191,7 +194,9 @@ func test_restore(app, dir:String) -> void:
 	expect(ui.screen=="drive" and not restored.driver.stopped,"resume via system back")
 	restored.back()
 	for i in 2: await process_frame
+	var original:Node3D=restored.car
 	tap_button(ui,"leave")
+	expect(restored.car==original and original.visible and original.get_parent()==restored.stage,"reuse visible model from cockpit without decoding again")
 	expect(ui.screen=="home" and restored.driver==null and restored.settings.car==car_id,"restored drive returns to garage")
 	await test_browser(restored,dir)
 	restored.free()
@@ -404,7 +409,15 @@ func test_native(dir:String) -> void:
 		expect(FileAccess.file_exists(cache) and FileAccess.get_sha256(store.path_of(store.catalog[id]))==FileAccess.get_sha256(dir.path_join(file)),"cache and original "+file)
 		if file=="corsa.zip": expect("BANK" in info and "ACD" in info,"diagnose unsupported resources")
 		store.scan()
-		var car:=store.load_mod(id)
+		if file=="beam.zip":
+			var digest:=FileAccess.get_sha256(cache)
+			var bad:=FileAccess.open(cache,FileAccess.WRITE)
+			bad.store_string("incomplete")
+			bad.close()
+			var recovered:=await store.load_installed(id,self)
+			expect(recovered and FileAccess.get_sha256(cache)==digest and not store.job,"worker rebuilds damaged cache from original")
+			if recovered: recovered.free()
+		var car:=await store.load_installed(id,self)
 		expect(car and car.get_meta("extent").is_equal_approx(Vector3(1.8,1.25,4)),"dimensions on reload "+file+" "+store.last_report.describe())
 		if not car: continue
 		var pieces:=car.get_child(0)

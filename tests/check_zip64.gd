@@ -27,7 +27,10 @@ func run() -> void:
 	store.scan()
 	var copy:String=store.path_of(store.catalog[item.id])
 	var ok:bool=length>=10*1024*1048576 and FileAccess.get_size(copy)==length and FileAccess.get_sha256(copy)==item.sha
+	if app.store.install(path.get_base_dir().path_join("field.zip"),"map")!="field": ok=false
+	app.normalize()
 	app.ui.activate("run_new")
+	while app.busy: await process_frame
 	if not app.driver: ok=false
 	else:
 		for i in 45: await physics_frame

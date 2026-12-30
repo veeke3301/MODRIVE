@@ -46,25 +46,14 @@ func stage(path:String,bytes:PackedByteArray,pack) -> bool:
 	return ok or pack.report.fail("Неполная запись кэша автомобиля.")
 
 func load_scene(pack, directory:String, decoder, textures) -> Node3D:
-	var file:=cache_path(directory,pack)
-	if FileAccess.file_exists(file) and FileAccess.get_size(file)<=pack.job.budget:
-		if not pack.job.headroom(FileAccess.get_size(file)*2):
-			pack.report.fail("Недостаточно свободной ОЗУ для открытия модели из кэша.")
-			return null
-		var check:=preload("res://mods/mod_diagnostics.gd").new()
-		var scene:Node3D=decoder.convert(FileAccess.get_file_as_bytes(file),check,textures)
-		if scene: return scene
-		if pack.job.cancelled(): return null
-		if check.error==decoder.MEMORY_ERROR:
-			# Retrying conversion of an intact model would allocate even more.
-			pack.report.fail(check.error)
-			return null
-		pack.report.warn("Повреждён кэш. Модель восстановлена из исходного файла.")
-		textures.pixels=0
+	var decoded=read_cache(pack,directory,decoder,textures)
+	if decoded: return decoder.scene(decoded,pack.report)
+	if pack.report.error or pack.job.cancelled(): return null
 	var bytes:=self.convert(pack)
 	if bytes.is_empty(): return null
 	var root:Node3D=decoder.convert(bytes,pack.report,textures)
 	if root:
+		var file:=cache_path(directory,pack)
 		var tmp:=file+".tmp"
 		if not stage(tmp,bytes,pack) or DirAccess.rename_absolute(tmp,file)!=OK:
 			if FileAccess.file_exists(tmp): DirAccess.remove_absolute(tmp)
@@ -72,3 +61,23 @@ func load_scene(pack, directory:String, decoder, textures) -> Node3D:
 			pack.report.fail("Не удалось обновить кэш.")
 			return null
 	return root
+
+# GLTFDocument can parse buffers on the import worker. Scene creation belongs
+# to the main thread. A cache miss is recoverable, memory pressure is not.
+func read_cache(pack, directory:String, decoder, textures) -> Variant:
+	var file:=cache_path(directory,pack)
+	if FileAccess.file_exists(file) and FileAccess.get_size(file)<=pack.job.budget:
+		if not pack.job.headroom(FileAccess.get_size(file)*2):
+			pack.report.fail("Недостаточно свободной ОЗУ для открытия модели из кэша.")
+			return null
+		var check:=preload("res://mods/mod_diagnostics.gd").new()
+		var state=decoder.decode(FileAccess.get_file_as_bytes(file),check,textures)
+		if state: return state
+		if pack.job.cancelled(): return null
+		if check.error==decoder.MEMORY_ERROR:
+			# Retrying conversion of an intact model would allocate even more.
+			pack.report.fail(check.error)
+			return null
+		pack.report.warn("Повреждён кэш. Модель восстановлена из исходного файла.")
+		textures.pixels=0
+	return null

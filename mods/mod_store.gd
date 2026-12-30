@@ -123,7 +123,40 @@ func read_installed_level(path:String, id:String, title:String, choice:Dictionar
 	task.step("Подготовка старта",95)
 	return {"pack":pack,"level":level,"roads":roads}
 
+func read_installed_model(path:String, id:String, title:String, choice:Dictionary, task, report, kind:String) -> Dictionary:
+	var pack:=Pack.new()
+	if not pack.open(path,kind,report,title,task,id,choice): return {}
+	if pack.manifest.id!=id or pack.manifest.type!=kind or pack.choice.get("level",false) or kind=="library":
+		report.fail("Изменился тип установленной модели.")
+		return {}
+	var textures:=Textures.new(task)
+	var decoder=assets.decoders.glb
+	var plan:={"pack":pack,"textures":textures}
+	var cached:=vehicle.cached_format(pack)
+	if cached:
+		task.step("Чтение кэша модели",25)
+		var state=vehicle.read_cache(pack,directory,decoder,textures)
+		if state:
+			plan["state"]=state
+			return plan
+		if report.error or task.cancelled(): return {}
+	elif pack.manifest.model.get_extension().to_lower()!="glb":
+		report.foreign([pack.manifest.model])
+		return {}
+	var bytes:=vehicle.convert(pack) if cached else pack.bytes(pack.manifest.model)
+	if bytes.is_empty() or report.error or task.cancelled(): return {}
+	if cached:
+		# Only publish this temporary file after validating the detached scene.
+		if not vehicle.stage(scratch.path_join(".converting"),bytes,pack): return {}
+		plan["cache"]=vehicle.cache_path(directory,pack)
+	task.step("Геометрия и материалы",78)
+	plan["state"]=decoder.decode(bytes,report,textures)
+	return plan if plan.state else {}
+
 func load_level_async(id:String,tree:SceneTree) -> Node3D:
+	return await load_installed(id,tree,true)
+
+func load_installed(id:String,tree:SceneTree,level:=false) -> Node3D:
 	if job: return null
 	last_report=Report.new()
 	var reason:=status(id)
@@ -131,20 +164,23 @@ func load_level_async(id:String,tree:SceneTree) -> Node3D:
 		last_report.fail(reason)
 		return null
 	job=Job.new(maximum,limits)
-	job.step("Открытие карты",0)
+	job.step("Открытие карты" if level else "Открытие модели",0)
 	var m:Dictionary=catalog[id]
 	var choice:Dictionary=labels.get_value("choice",id,{}).duplicate(true)
 	worker=Thread.new()
 	var world:Node3D
-	if worker.start(read_installed_level.bind(path_of(m),id,m.name,choice,job,last_report))==OK:
+	var reader:=read_installed_level if level else read_installed_model.bind(m.type)
+	if worker.start(reader.bind(path_of(m),id,m.name,choice,job,last_report))==OK:
 		while worker.is_alive(): await tree.process_frame
 		var plan=worker.wait_to_finish()
 		if not job.commit_allowed():
 			last_report.fail("Загрузка отменена.")
 		elif plan and not last_report.error:
 			world=instantiate(plan.pack,last_report,plan)
-		if not world and not last_report.error: last_report.fail("Не удалось открыть карту.")
-	else: last_report.fail("Не удалось запустить загрузку карты.")
+		if world and plan.has("cache") and DirAccess.rename_absolute(scratch.path_join(".converting"),plan.cache)!=OK:
+			last_report.warn("Модель загружена, но кэш не удалось обновить.")
+		if not world and not last_report.error: last_report.fail("Не удалось открыть карту." if level else "Не удалось открыть модель.")
+	else: last_report.fail("Не удалось запустить фоновую загрузку.")
 	cleanup()
 	worker=null
 	job=null

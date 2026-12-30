@@ -16,6 +16,7 @@ var stage
 var driver
 var busy := false
 var loading_map := false
+var loading_model := false
 var import_queue:Array = []
 var import_total := 0
 var import_details:PackedStringArray=[]
@@ -57,7 +58,7 @@ func _ready() -> void:
 	if OS.get_name()!="Android": picker.filters = PackedStringArray(["*.glb, *.zip, *.dae, *.kn5 ; MODRIVE","* ; Все файлы"])
 	add_child(picker)
 	get_viewport().size_changed.connect(reframe)
-	build_studio()
+	await build_studio()
 	if store.issues: ui.note(store.issues[0])
 
 func save() -> void:
@@ -98,23 +99,41 @@ func update_option(key:String,value) -> void:
 			if car is Coupe: car.paint.albedo_color=Color(Coupe.COLORS[value])
 	save()
 
+func load_model(id:String) -> Node3D:
+	var was_busy:=busy
+	if not was_busy:
+		browser.start_queue([id])
+		import_queue.clear()
+	loading_model=true
+	await browser.stop_preview()
+	var result:Node3D
+	if not browser.cancelled: result=await store.load_installed(id,get_tree())
+	loading_model=false
+	busy=was_busy
+	ui.queue_redraw()
+	if browser.cancelled:
+		if result: result.free()
+		store.last_report.fail("Загрузка отменена.")
+		return null
+	return result
+
 func make_car() -> Node3D:
 	if settings.car=="builtin_car":
 		var model := Coupe.new()
 		model.construct(settings.paint)
 		return model
-	return store.load_mod(settings.car)
+	return await load_model(settings.car)
 
-func build_studio() -> void:
+func build_studio(existing:Node3D=null) -> void:
 	if stage: stage.free()
 	stage = Stage.new()
 	add_child(stage)
 	stage.setup(true,settings.quality)
-	car = make_car()
+	car = existing if existing else await make_car()
 	if not car:
 		ui.note(store.last_report.describe())
 		settings.car="builtin_car"
-		car=make_car()
+		car=await make_car()
 	stage.add_child(car)
 	car.rotation.y=previous_angle
 	reframe()
@@ -136,9 +155,9 @@ func choose(id:String,kind:String) -> void:
 	var before:String = settings[kind]
 	settings[kind]=id
 	if kind=="interior" and id!="builtin_none" and car.has_meta("standalone_cabin"):
-		choose("builtin_car","car")
+		await choose("builtin_car","car")
 	if kind=="car":
-		var selected := make_car()
+		var selected := await make_car()
 		if not selected:
 			settings[kind]=before
 			ui.note(store.last_report.describe())
@@ -155,7 +174,7 @@ func toggle(id:String) -> void:
 	else: store.disabled.append(id)
 	var before:String=settings.car
 	normalize()
-	if settings.car!=before: build_studio()
+	if settings.car!=before: await build_studio()
 	save()
 
 func open_picker() -> void:
@@ -213,13 +232,13 @@ func play() -> void:
 			if road: road.free()
 			ui.note("Загрузка отменена.")
 			return
-	else: road=store.load_mod(settings.map)
+	else: road=await load_model(settings.map)
 	if not road:
 		ui.note(store.last_report.describe())
 		return
 	var cabin:Node3D
 	if settings.interior!="builtin_none" and not car.has_meta("standalone_cabin"):
-		cabin=store.load_mod(settings.interior)
+		cabin=await load_model(settings.interior)
 		if not cabin:
 			road.free()
 			ui.note(store.last_report.describe())
@@ -253,9 +272,13 @@ func pause_game(paused:bool) -> void:
 	ui.show_screen("pause" if paused else "drive")
 
 func leave() -> void:
+	if not driver: return
 	clear_view_input()
+	driver.remove_child(car)
+	car.visible=true
+	car.transform=Transform3D.IDENTITY
 	driver=null
-	build_studio()
+	build_studio(car)
 	ui.show_screen("home")
 
 func back() -> void:

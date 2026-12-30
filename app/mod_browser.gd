@@ -230,7 +230,7 @@ func commit() -> void:
 		else: failed+=1
 	cards.clear()
 	store.discard()
-	if replacement and installed: restore_selection([replacement])
+	if replacement and installed: await restore_selection([replacement])
 	elif installed: app.normalize()
 	replacement=""
 	app.busy=false
@@ -242,7 +242,7 @@ func commit() -> void:
 func restore_selection(ids:Array) -> void:
 	var previous:String=app.settings.car
 	app.normalize()
-	if previous!=app.settings.car or previous in ids: app.build_studio()
+	if previous!=app.settings.car or previous in ids: await app.build_studio()
 	app.save()
 
 func remove_selected() -> void:
@@ -254,7 +254,7 @@ func remove_selected() -> void:
 		return
 	var count:=Storage.remove(store,pending_remove)
 	for id in pending_remove: pictures.erase(id)
-	restore_selection(pending_remove)
+	await restore_selection(pending_remove)
 	pending_remove.clear()
 	selected.clear()
 	app.busy=false
@@ -284,7 +284,7 @@ func reinstall() -> void:
 	var message:String=store.last_report.describe()
 	if id:
 		pictures.erase(id)
-		restore_selection([id])
+		await restore_selection([id])
 	app.busy=false
 	ui.show_screen("mods")
 	ui.note("Переустановлено · "+app.title(id) if id else message)
@@ -305,7 +305,7 @@ func drive(ids:Array,solo:=false) -> void:
 		choices["car"]=choices.interior
 		choices.erase("interior")
 	for kind in choices:
-		app.choose(choices[kind],kind)
+		await app.choose(choices[kind],kind)
 		if app.settings[kind]!=choices[kind]: return
 	await app.play()
 	if app.driver and choices.has("interior"):
@@ -320,7 +320,7 @@ func align() -> void:
 		return
 	var ok:bool=store.set_adjustment(focused,values)
 	var reason:String=store.last_report.describe()
-	if ok: restore_selection([focused])
+	if ok: await restore_selection([focused])
 	app.busy=false
 	if ok: ui.show_screen("manage")
 	ui.note("Положение сохранено" if ok else (reason if reason else "Не удалось сохранить положение."))

@@ -98,7 +98,7 @@ func run() -> void:
 	var fixtures:=OS.get_cmdline_user_args()[0]
 	expect(app.store.install(fixtures.path_join("field.zip"),"map")=="field","install camera test level")
 	app.normalize()
-	app.play()
+	await app.play()
 	await process_frame
 	await process_frame
 	var cam:Camera3D=app.stage.camera
