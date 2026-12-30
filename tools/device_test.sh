@@ -157,6 +157,15 @@ check_apk() {
     adb shell am force-stop "$package"
     launch_game --restored
 
+    # Keep the installed BeamNG vehicle. Select and drive on an imported
+    # terrain through the same file picker, with a unique test-only colour.
+    adb shell am force-stop "$package"
+    out=evidence/candidate-terrain
+    mkdir -p "$out"
+    adb push "$RUNNER_TEMP/fixture/device_map.zip" /sdcard/Download/MODRIVE-test.zip
+    adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file:///sdcard/Download/MODRIVE-test.zip
+    launch_game --import-terrain
+
     # Start with a clean garage on this run's disposable CI emulator only.
     [[ "${GITHUB_ACTIONS:-}" == true && "$(adb emu avd name | head -1 | tr -d '\r')" == smoke ]]
     adb shell am force-stop "$package"

@@ -10,9 +10,9 @@ godot --headless --script tests/test_mods.gd -- "$tmp" 2>&1 | tee "$tmp/tests.lo
 godot --headless --quit-after 4 2>&1 | tee "$tmp/boot.log"
 if grep -E 'SCRIPT ERROR:|^ERROR:|^FAIL ' "$tmp"/*.log; then exit 1; fi
 grep -Eq '(^| )[1-9][0-9]* checks, 0 failures$' "$tmp/tests.log"
-for suite in stage2_archives test_materials stage2_stream stage2_vehicle stage2_map stage2_accessors stage2_zip terrain_buffers; do
+for suite in stage2_archives discovery_regressions map_regressions test_materials stage2_stream stage2_vehicle stage2_map stage2_accessors stage2_zip terrain_buffers; do
   args=()
-  if [[ "$suite" == stage2_archives ]]; then args=(-- "$tmp"); fi
+  if [[ "$suite" == stage2_archives || "$suite" == discovery_regressions ]]; then args=(-- "$tmp"); fi
   XDG_DATA_HOME="$tmp/$suite" godot --headless --fixed-fps 60 --script "tests/$suite.gd" "${args[@]}" 2>&1 | tee "$tmp/$suite.log"
   grep -Eq '(^| )[1-9][0-9]* checks, 0 failures$' "$tmp/$suite.log"
 done

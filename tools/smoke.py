@@ -198,6 +198,38 @@ def import_zip():
     print('PASS DocumentsUI ZIP, car list and',source,'Process',pid)
 
 
+def test_terrain(frame, bounds):
+    # The generated TER has a magenta material absent from the demo track.
+    pixels = samples(frame, bounds)
+    return sum(r > 100 and b > 90 and min(r,b) > g*1.16 for r,g,b in pixels)/len(pixels)
+
+
+def import_terrain():
+    tap(1250,66)
+    # The studio now contains the imported green vehicle, so identify
+    # the file button directly instead of looking for the orange demo car.
+    capture('choose_map',lambda f: orange(f,(132,662,395,45))>.52 and
+            difference(f,menu,(52,60,394,555))>.12)
+    tap(346,682)
+    pick_zip()
+    capture('map_review',lambda f: orange(f,(1040,686,320,51))>.45 and
+            test_terrain(f,(98,266,342,184))>.08,65)
+    tap(1168,712)
+    capture('map_installed',lambda f: orange(f,(1004,671,358,55))>.45 and
+            test_terrain(f,(98,266,342,184))<.01,60)
+    tap(1180,700)
+
+    def driving_map(f):
+        return (orange(f,(1250,610,108,124))>.38 and green_car(f,(510,278,420,315))
+                and test_terrain(f,(65,353,1260,240))>.20)
+
+    initial = capture('map_track', driving_map, 65)
+    x,y = round(1310*width/1440),round(680*height/810)
+    adb('shell','input','swipe',x,y,x,y,3000)
+    capture('map_drive', lambda f: driving_map(f) and difference(f,initial,(605,657,126,69))>.025)
+    print('PASS imported TER, green DAE vehicle and speed change. Process',pid)
+
+
 time.sleep(4)
 pid = process_id()
 if '--restored' in sys.argv:
@@ -212,11 +244,17 @@ if '--restored' in sys.argv:
     capture('restored_drive',lambda f:driving_fixture(f) and difference(f,initial,(605,657,126,69))>.025)
     print('PASS imported car after restart and driving. Process',pid)
     sys.exit(0)
-menu = capture('menu', home_visible, 80)
+if '--import-terrain' in sys.argv:
+    menu = capture('menu',lambda f: green_car(f) and orange(f,(65,195,330,75))>.50,80)
+else:
+    menu = capture('menu', home_visible, 80)
 if '--menu-only' in sys.argv:
     print('PASS cold launch from portrait. Process', pid)
     sys.exit(0)
 width, height = menu.size
+if '--import-terrain' in sys.argv:
+    import_terrain()
+    sys.exit(0)
 if '--rig' in sys.argv:
     import_zip()
     sys.exit(0)
