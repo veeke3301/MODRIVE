@@ -8,6 +8,8 @@ const MESH:=[12,8,8,4,12,1,12,4,16]
 const MAX_BYTES:=96*1048576
 var pack
 var builder
+var config
+var vehicle:=false
 var path:String
 var stream:Stream
 var materials:Array[String]=[]
@@ -48,21 +50,49 @@ static func hint(raw:PackedByteArray) -> AABB:
 func fail(reason:String) -> bool:
 	return pack.report.fail("CDAE · "+path.get_file().left(96)+" · "+reason)
 
-func read(source,output,_settings,file:String) -> bool:
+# Zstd single frame with an explicit size. Do not allocate based on
+# bodysize alone. In Beam caches it can describe the compressed payload.
+static func frame_size(raw:PackedByteArray,offset:int,limit:int) -> int:
+	if raw.size()-offset<6 or raw.decode_u32(offset)!=0xfd2fb528: return 0
+	var flags:=raw[offset+4]
+	if flags&0x1b: return 0 # No dictionaries or reserved flags.
+	var single:bool=bool(flags&32)
+	var width:=1<<(flags>>6)
+	if width==1 and not single: return 0
+	var pos:=offset+5
+	if not single:
+		var window:=raw[pos]
+		var base:=1<<(10+(window>>3))
+		if base+base/8*(window&7)>limit: return 0
+		pos+=1
+	if pos>raw.size()-width: return 0
+	match width:
+		1: return raw[pos]
+		2: return raw.decode_u16(pos)+256
+		4: return raw.decode_u32(pos)
+		_: return raw.decode_u64(pos)
+
+func read(source,output,settings,file:String,raw:=PackedByteArray()) -> bool:
 	pack=source
 	builder=output
+	config=settings
+	vehicle="vehicle" in config
 	path=file
 	var limit:=mini(MAX_BYTES,pack.job.budget/4)
 	var size:int=pack.byte_size(file)
 	if size>limit or size<9 or not pack.job.headroom(size*4): return fail("размер или память")
-	var raw:PackedByteArray=pack.bytes(file,limit)
-	if raw.is_empty(): return false
+	if raw.is_empty(): raw=pack.bytes(file,limit)
+	if raw.size()!=size: return fail("неполный файл")
 	var meta:=header(raw)
 	if not meta: return fail("ожидается кэш v31 с заголовком MessagePack")
 	var offset:=8+raw.decode_u32(4)
 	var length:int=meta.bodysize
 	if length<=0 or length>limit or not pack.job.headroom(length*4): return fail("размер данных вне бюджета")
 	if meta.compression:
+		var expanded:=frame_size(raw,offset,limit)
+		if expanded<=0 or expanded>limit or length not in [expanded,size-offset] or not pack.job.headroom(expanded*4):
+			return fail("размер кадра Zstd вне бюджета")
+		length=expanded
 		raw=raw.slice(offset).decompress(length,FileAccess.COMPRESSION_ZSTD)
 		offset=0
 	if raw.size()-offset!=length: return fail("несовпадение длины")
@@ -117,15 +147,21 @@ func read(source,output,_settings,file:String) -> bool:
 		var node:=objects.decode_s32(i+12)
 		if name<0 or name>=names.size() or node< -1 or node>=poses.size() or first<0 or count<0 or count>meshes.size()-first:
 			return fail("ссылка объекта вне таблицы")
-		if not output.accept(names[name]): continue
+		if not config.accept(names[name]): continue
 		for k in range(first,first+count):
 			if used.has(k): return fail("пересечение диапазонов сеток")
 			used[k]=true
 			if not meshes[k]: continue
 			var pose:Transform3D=poses[node] if node>=0 else Transform3D.IDENTITY
-			if not emit_mesh(meshes[k],names[name],Transform3D(AXES,Vector3.ZERO)*pose): return false
+			var label:=names[name]
+			var copies:Array=config.transforms.get(label.to_lower(),[]) if vehicle else []
+			for j in maxi(1,copies.size()):
+				var placed:Transform3D=config.placement(label,j,pose) if vehicle else pose
+				var display:=label if copies.size()<=1 else label+"_"+str(j)
+				if vehicle: display=config.vehicle.label(label,j,display)
+				if not emit_mesh(meshes[k],display,Transform3D(AXES,Vector3.ZERO)*placed): return false
 			break
-	return emitted>0 or fail("нет статических поверхностей")
+	return emitted>0 or vehicle or fail("нет статических поверхностей")
 
 func hierarchy(nodes:PackedByteArray,rot:PackedByteArray,pos:PackedByteArray) -> Array:
 	var poses:=[]
@@ -152,7 +188,9 @@ func emit_mesh(mesh:Array,label:String,pose:Transform3D) -> bool:
 	var indices:PackedInt32Array=mesh[7].to_int32_array()
 	if prim.size()>4096*12 or not prim or not vertices: return fail("число примитивов")
 	vertices=pose*vertices
-	for i in normals.size(): normals[i]=pose.basis*normals[i]
+	if not pose.is_finite() or absf(pose.basis.determinant())<1.0e-14: return fail("вырожденная матрица")
+	var normal_matrix:=pose.basis.inverse().transposed()
+	for i in normals.size(): normals[i]=(normal_matrix*normals[i]).normalized()
 	var previous:=0
 	for k in range(0,prim.size(),12):
 		if pack.job.cancelled(): return false
@@ -178,7 +216,14 @@ func emit_mesh(mesh:Array,label:String,pose:Transform3D) -> bool:
 		if work>pack.job.budget/2: return fail("превышен бюджет поверхностей")
 		if lo:
 			for i in local.size(): local[i]-=lo
-		var desc:Dictionary=builder.material(slot,{},path.get_base_dir())
+		# Map surfaces go to ArrayMesh (clockwise). Vehicles pass through
+		# glTF (counterclockwise), whose importer reverses the winding.
+		if vehicle!=(pose.basis.determinant()<0):
+			for i in range(0,local.size(),3):
+				var tmp:=local[i+1]
+				local[i+1]=local[i+2]
+				local[i+2]=tmp
+		var desc:Dictionary=config.material(slot,{},path.get_base_dir())
 		if mesh[3]: desc["colors"]=mesh[3].slice(lo*4,(hi+1)*4)
 		if not builder.surface(label,vertices.slice(lo,hi+1),normals.slice(lo,hi+1) if normals else normals,
 				uv.slice(lo,hi+1) if uv else uv,local,desc):

@@ -371,6 +371,11 @@ func axis(raw, fallback:Vector3) -> Vector3:
 		if (v is float or v is int) and is_finite(v) and absf(v)<10000: result[i]=v
 	return result
 
+func placement(label:String,index:int,pose:Transform3D) -> Transform3D:
+	var name:=label.to_lower()
+	if not transforms.has(name): return pose
+	return transforms[name][index]*pose
+
 func finish() -> void:
 	for name in keep:
 		if not observed.has(name): report.warn("Нет сетки для детали · "+name.left(96))

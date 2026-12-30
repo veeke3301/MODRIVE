@@ -10,7 +10,7 @@ const NUMBER_FIELDS=["roughnessFactor","metallicFactor","opacityFactor","normalS
 const GLOBAL_FIELDS=["alphaTest","alphaRef","doubleSided","translucent","translucentBlendOp","opacityFactor"]
 
 static func flag(value) -> bool:
-	return value==true or ((value is int or value is float) and value==1) or (value is String and value.to_lower() in ["1","true"])
+	return (value is bool and value) or ((value is int or value is float) and value==1) or (value is String and value.to_lower() in ["1","true"])
 
 static func numeric(value,fallback:float) -> float:
 	return float(value) if (value is int or value is float) and is_finite(value) else fallback

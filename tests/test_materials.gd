@@ -43,13 +43,17 @@ func pixel(writer,index:int) -> Color:
 	return pic.get_pixel(0,0)
 
 func _init() -> void:
+	for enabled in [1.0,1,"1","TRUE",true]:
+		expect(Beam.MaterialFields.flag(enabled),"numeric and text flags")
+	for disabled in [0.0,0,"0","false",false,null,{},[],2.0]:
+		expect(not Beam.MaterialFields.flag(disabled),"invalid or disabled flags")
 	var path:="user://materials-%d.zip"%Time.get_ticks_usec()
 	var z:=ZIPPacker.new()
 	if z.open(path)!=OK:
 		quit(1)
 		return
 	var spec:={
-		"body":{"Stages":[{"instanceDiffuse":true,"colorPaletteMap":"paint.png","diffuseColor":[1,1,1,1]}]},
+		"body":{"Stages":[{"instanceDiffuse":1.0,"colorPaletteMap":"paint.png","diffuseColor":[1,1,1,1]}]},
 		"neutral":{"mapTo":"visor","translucent":true,"doubleSided":false,"Stages":[{},{
 			"baseColorFactor":[.05,.1,.25,.5],"opacityFactor":.4,"metallicFactor":.6,
 			"baseColorMap":"./art/coating.color.dds","normalMap":"ART/shape.normal.png",

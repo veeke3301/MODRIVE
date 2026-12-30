@@ -394,6 +394,7 @@ def test_cdae():
 
 
 shape = test_cdae()
+(OUT / "shape-v31.bin").write_bytes(shape)
 tree = json.dumps(dict(type='tree', pos=[4, 4, 8], scale=1.5))
 package('forest.zip', {
     folder+'road.ter': ter,

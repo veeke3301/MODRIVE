@@ -157,6 +157,8 @@ func convert_document() -> bool:
 		raw=spool.open(pack,file)
 	else: raw=pack.bytes(file)
 	if raw.is_empty(): return report.fail("Не удалось прочитать структуру DAE · "+file)
+	if raw[0]==31:
+		return preload("res://mods/cdae_reader.gd").new().read(pack,builder,config,file,raw)
 	var root:=parse(raw)
 	raw=PackedByteArray()
 	if root and spool and spool.cursor!=spool.ranges.size(): return report.fail("Повреждён индекс DAE · "+file)

@@ -90,7 +90,7 @@ func label(mesh:String,index:int,name:String) -> String:
 	return "wheel_"+id+"_"+name if id else name
 
 func apply_paint(desc:Dictionary, base:String, out:Dictionary, config) -> void:
-	if desc.get("instanceDiffuse")!=true: return
+	if not preload("res://mods/material_converter.gd").flag(desc.get("instanceDiffuse")): return
 	var slot:=0
 	var ref=desc.get("colorPaletteMap","")
 	if ref is String and ref:

@@ -183,6 +183,44 @@ func test_memory_pressure() -> void:
 	if scene: scene.free()
 	store.shutdown()
 
+func test_vehicle_shape() -> void:
+	var shape:=FileAccess.get_file_as_bytes(fixtures.path_join("shape-v31.bin"))
+	var offset:=8+shape.decode_u32(4)
+	var header:=shape.slice(0,offset)
+	header[header.find(0xc2)]=0xc3
+	var compressed:=shape.slice(offset).compress(FileAccess.COMPRESSION_ZSTD)
+	var reader=preload("res://mods/cdae_reader.gd")
+	expect(reader.frame_size(compressed,0,1048576)==shape.size()-offset,"bounded zstd frame content size")
+	expect(reader.frame_size(compressed.slice(0,5),0,1048576)==0,"truncated frame header")
+	for length in [compressed.size(),shape.size()-offset,1]:
+		header[offset-2]=length>>8
+		header[offset-1]=length&255
+		var path:=work.path_join("binary.dae")
+		var out:=FileAccess.open(path,FileAccess.WRITE)
+		out.store_buffer(header+compressed)
+		out.close()
+		var pack:=Store.Pack.new()
+		var diag:=Store.Report.new()
+		if not pack.open(path,"car",diag):
+			expect(false,diag.describe())
+			continue
+		var builder:=preload("res://mods/vehicle_builder.gd").new(pack)
+		var beam:=preload("res://mods/beam_config.gd").new()
+		expect(beam.read(pack,builder),"configure vehicle from shape")
+		beam.transforms["leaf"]=[Transform3D(Basis.IDENTITY,Vector3(1,2,3))]
+		var parsed:=preload("res://mods/dae_reader.gd").new().read(pack,builder,beam,pack.models[0])
+		if length==1:
+			expect(not parsed and not diag.error.is_empty(),"reject inconsistent compressed length")
+			continue
+		expect(parsed and builder.doc.nodes.size()==1,"compressed TSShape under DAE extension, collision hidden "+diag.describe())
+		if not parsed or not builder.doc.nodes: continue
+		var mesh:Dictionary=builder.doc.meshes[0].primitives[0]
+		var xyz:Dictionary=builder.doc.accessors[mesh.attributes.POSITION]
+		var index:Dictionary=builder.doc.bufferViews[builder.doc.accessors[mesh.indices].bufferView]
+		expect(xyz.min==[-3.0,3.0,2.0] and xyz.max==[-1.0,3.0,3.0],"cache keeps JBeam position in Beam axes")
+		expect(builder.binary.decode_u32(index.byteOffset+4)==2,"convert shape winding for glTF")
+		expect(builder.doc.materials[mesh.material].name=="leaf","shape material binding")
+
 func test_forest() -> void:
 	var store:=Store.new(work.path_join("forest"))
 	var cards:=await store.inspect(fixtures.path_join("forest.zip"),self)
@@ -229,6 +267,7 @@ func run() -> void:
 	await test_rollback()
 	await test_unsafe()
 	test_memory_pressure()
+	test_vehicle_shape()
 	await test_forest()
 	print(checks," checks, ",failures," failures")
 	quit(1 if failures else 0)
