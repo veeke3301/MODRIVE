@@ -1,5 +1,5 @@
 extends RefCounted
-## Pure data for the selected vehicle. No evaluation of JBeam expressions.
+## Pure vehicle data. Coordinates use the bounded numeric reader only.
 var paint_slots:=[{}, {}, {}]
 var variables:={}
 var wheel_groups:={}
@@ -61,10 +61,16 @@ func coordinate(value, index:int):
 	if (value is int or value is float) and is_finite(value) and absf(value)<=12: return value
 	return null
 
-func cameras(rows) -> void:
+func cameras(rows,assembly=null,options:={}) -> void:
 	if eye!=null or not rows is Array: return
 	for row in rows:
 		if not row is Array or row.size()<4 or row[0] not in ["dash","driver"]: continue
+		if assembly:
+			var point:Vector3=assembly.vector([row[1],row[2],row[3]],options.get("variables",{}),Vector3.INF)
+			if point.is_finite() and point.length()<20:
+				point=assembly.frame(point,options,options.get("variables",{}))*point
+				eye=[-point.x,point.z,point.y]
+				return
 		var x=coordinate(row[1],0)
 		var y=coordinate(row[2],1)
 		var z=coordinate(row[3],2)
@@ -72,12 +78,27 @@ func cameras(rows) -> void:
 			eye=[-x,z,y] # Beam vehicle space (left, back, up) to MODRIVE.
 			return
 
+static func wheel_side(raw:String) -> String:
+	if raw.length()>32: return ""
+	var token:=raw.to_lower()
+	for prefix in ["wheel","rim","tire","tyre"]:
+		if not token.begins_with(prefix): continue
+		var code:=token.trim_prefix(prefix).trim_prefix("_")
+		if code.begins_with("r_r") or code.begins_with("f_f"): code=code.substr(2)
+		if code.left(2) not in ["fl","fr","rl","rr"]: return ""
+		var number:=code.substr(2).trim_prefix("_")
+		if not number or number=="1": return code.left(2)
+		if number.length()==1 and number in "23456789": return code.left(2)+number
+		break
+	return ""
+
 func remember_group(mesh:String,index:int,groups) -> void:
 	if not groups is Array or groups.size()>64: return
 	var id:=""
 	for group in groups:
 		if not group is String: continue
-		var side:=preload("res://mods/car_loader.gd").wheel_id(group)
+		var side:=wheel_side(group)
+		if not side: side=preload("res://mods/car_loader.gd").wheel_id(group)
 		if not side: continue
 		if id and id!=side: return
 		id=side
@@ -87,7 +108,9 @@ func remember_group(mesh:String,index:int,groups) -> void:
 
 func label(mesh:String,index:int,name:String) -> String:
 	var id:String=wheel_groups.get(mesh.to_lower(),{}).get(index,"")
-	return "wheel_"+id+"_"+name if id else name
+	if not id: return name
+	var axle:="axle"+id.right(1)+"_" if id.length()==3 else ""
+	return "wheel_"+id.left(2)+"_"+axle+name
 
 func apply_paint(desc:Dictionary, base:String, out:Dictionary, config) -> void:
 	if not preload("res://mods/material_converter.gd").flag(desc.get("instanceDiffuse")): return

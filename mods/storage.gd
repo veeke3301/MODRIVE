@@ -1,6 +1,6 @@
 extends RefCounted
 ## Only the application-owned copy and its exact, per-ID derivatives.
-const CACHE_REVISION := 9
+const CACHE_REVISION := 10
 const VARIANTS := [".v2.glb", ".preview.png", ".terrain"]
 
 static func related(base:String,id:String) -> Array:
@@ -39,7 +39,7 @@ static func remove(store,ids:Array) -> int:
 			store.last_report.warn("Не удалось удалить "+id)
 			continue
 		if not clear_cache(store.directory,id): store.last_report.warn("Не весь кэш удалён · "+id)
-		for section in ["names","align","choice","installed","hash","cover"]:
+		for section in ["names","align","choice","installed","hash","cover","partial"]:
 			if store.labels.has_section_key(section,id): store.labels.erase_section_key(section,id)
 		store.disabled.erase(id)
 		store.catalog.erase(id)

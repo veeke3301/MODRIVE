@@ -7,7 +7,13 @@ static func wheel_id(label:String) -> String:
 	if name.get_slice("_",0) not in ["wheel","rim","tire","tyre"]: return ""
 	var code:=name.get_slice("_",1)
 	if code.length()>2 and not code.substr(2).is_valid_int(): return ""
-	return SIDES.get(code.left(2),"")
+	var side:String=SIDES.get(code.left(2),"")
+	# Encoded Beam axle number is independent of Godot's numeric suffixes
+	# for multiple surfaces of a single wheel.
+	var axle:=name.get_slice("_",2)
+	if side and axle.length()==5 and axle.begins_with("axle") and axle.right(1) in "23456789":
+		return side+axle.right(1)
+	return side
 
 static func cabin(label:String) -> bool:
 	for token in ["interior","cockpit","dashboard","steeringwheel","steering_wheel"]:
@@ -70,6 +76,27 @@ func align_glb(root:Node3D,report) -> void:
 		report.warn("Малая модель GLB · длина принята за 4,5 м. Масштаб можно изменить.")
 	if turn: report.warn("Нос машины развёрнут по направлению движения. Угол можно изменить.")
 
+# Some Beam exports have different front/rear ride heights before
+# suspension settling. Fit the original assembly as a rigid unit. Require
+# two matched axle pairs above the lowest point, never infer missing tyres.
+static func axle_pitch(wheels:Dictionary,low:float) -> float:
+	if wheels.size()!=4: return 0
+	for side in ["fl","fr","rl","rr"]:
+		if not wheels.has(side): return 0
+		var b:AABB=wheels[side]
+		if b.size.y<.2 or b.position.y-low>.15: return 0
+	for axle in ["f","r"]:
+		var left:AABB=wheels[axle+"l"]
+		var right:AABB=wheels[axle+"r"]
+		if absf(left.position.y-right.position.y)>.015 or absf(left.get_center().z-right.get_center().z)>.1: return 0
+		if absf(left.get_center().x-right.get_center().x)<.45: return 0
+	var front:Vector3=(wheels.fl.get_center()+wheels.fr.get_center())*.5
+	var rear:Vector3=(wheels.rl.get_center()+wheels.rr.get_center())*.5
+	if rear.z-front.z<.75: return 0
+	var delta:float=(wheels.rl.position.y+wheels.rr.position.y-wheels.fl.position.y-wheels.fr.position.y)*.5
+	if absf(delta)<.002 or absf(delta)>.15: return 0
+	return clampf(atan2(delta,rear.z-front.z),-.08,.08)
+
 func prepare(root:Node3D, manifest:Dictionary, report, auto_units:=false, adjustment:=Placement.DEFAULT) -> Node3D:
 	var pivot := Node3D.new()
 	pivot.add_child(root)
@@ -107,8 +134,19 @@ func prepare(root:Node3D, manifest:Dictionary, report, auto_units:=false, adjust
 		report.fail("Проверьте масштаб автомобиля. Единица длины равна метру.")
 		pivot.free()
 		return null
+	var pitch:=0.0
+	if manifest.type=="car" and adjustment[4]==0 and adjustment[6]==0:
+		pitch=axle_pitch(wheels,bounds.position.y)
+	var tilt:=Basis(Vector3.RIGHT,pitch)
+	var floor_level:=bounds.position.y
+	if pitch:
+		root.basis=tilt*root.basis
+		bounds=Placement.bounds(root)
+		floor_level=INF
+		for box:AABB in wheels.values():
+			floor_level=minf(floor_level,(tilt*box.get_center()).y-box.size.y*.5)
 	var center := bounds.get_center()
-	root.position = Vector3(-center.x,-bounds.position.y,-center.z)+change.origin
+	root.position = Vector3(-center.x,-floor_level,-center.z)+change.origin
 	if manifest.type=="interior":
 		var xyz:Array=manifest.get("offset",[0,0,0])
 		var h:=bounds.size.y
@@ -128,7 +166,14 @@ func prepare(root:Node3D, manifest:Dictionary, report, auto_units:=false, adjust
 		pivot.set_meta("standalone_cabin",true)
 		pivot.set_meta("integrated_cabin",true)
 		bounds.size=Vector3(maxf(width*1.12,1.4),maxf(h+floor_y,1.25),maxf(length+1.6,3.8))
-	for id in wheels: wheels[id]=wheels[id].get_center()+root.position
-	if wheels: pivot.set_meta("wheel_centers",wheels)
+	if wheels:
+		var contacts:={}
+		for id in wheels:
+			var box:AABB=wheels[id]
+			var hub:=tilt*box.get_center()+root.position
+			wheels[id]=hub
+			contacts[id]=Vector3(hub.x,hub.y-box.size.y*.5,hub.z)
+		pivot.set_meta("wheel_centers",wheels)
+		pivot.set_meta("wheel_contacts",contacts)
 	pivot.set_meta("extent",bounds.size)
 	return pivot

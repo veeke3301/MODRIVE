@@ -277,7 +277,9 @@ func visit(n:Dictionary, pose:Transform3D,depth:=0,cabin:=false) -> bool:
 
 func mesh(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary,cabin:=false) -> bool:
 	if not "vehicle" in config: return mesh_copy(geo,label,pose,bindings)
-	var copies:Array=config.transforms.get(label.to_lower(),[])
+	var key:=label.to_lower()
+	var copies:Array=config.transforms.get(key,[])
+	cabin=cabin or config.cockpit_meshes.has(key)
 	# Preserve the role of a parent group in the flattened GLB without
 	# changing the lookup key for the flexbody or its wheel groups.
 	var display:=label.left(90)+"_interior" if cabin and not CarParts.cabin(label) else label
@@ -286,12 +288,13 @@ func mesh(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary,cabin
 	# author exported the mesh itself. This also matches camerasInternal.
 	var axes:=Transform3D(BEAM_AXES,Vector3.ZERO)
 	for i in copies.size():
-		var offset:Transform3D=copies[i]
+		var placed:Transform3D=config.placement(label,i,axes.inverse()*pose)
+		var replacements:Dictionary=config.overrides.get(key,{}).get(i,{})
 		var instance_name:=display if copies.size()==1 else display+"_"+str(i)
-		if not mesh_copy(geo,config.vehicle.label(label,i,instance_name),axes*offset*axes.inverse()*pose,bindings): return false
+		if not mesh_copy(geo,config.vehicle.label(label,i,instance_name),axes*placed,bindings,replacements): return false
 	return true
 
-func mesh_copy(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary) -> bool:
+func mesh_copy(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary,replacements:={}) -> bool:
 	if not pose.is_finite() or absf(pose.basis.determinant())<1.0e-14:
 		return report.fail("Вырожденная матрица DAE · "+label)
 	if spool:
@@ -346,8 +349,9 @@ func mesh_copy(geo:Dictionary,label:String,pose:Transform3D,bindings:Dictionary)
 		var binding:Array=bindings.get(symbol,[symbol,-1])
 		var key:String=binding[0]
 		var appearance:Array=materials.get(key,[key if key else label,{}])
-		var mat:Dictionary=config.material(appearance[0],appearance[1],file.get_base_dir())
-		if not primitive(block,label,pose,sources,vertices,mat,binding[1]):
+		var selected:String=replacements.get(appearance[0].to_lower(),appearance[0])
+		var mat:Dictionary=config.material(selected,appearance[1],file.get_base_dir())
+		if not primitive(block,label,pose,sources,vertices,mat,mat.get("uv",binding[1])):
 			return report.fail("Повреждены индексы DAE · "+label+" · "+file)
 	return true
 
@@ -387,22 +391,30 @@ func primitive(block:Dictionary,label:String,pose:Transform3D,sources:Dictionary
 		for sem in vertices[ref]:
 			var src:Array=vertices[ref][sem]
 			inputs[sem]=[offset,src[0],src[1],src[2],src[3],src[4],src[5]]
-	var uv_set:=-1
+	var uv_inputs:=[]
+	var uv_sets:Array[int]=[]
 	for inp in each(block,"input"):
 		if attr(inp,"semantic")!="TEXCOORD": continue
 		var set_id:=attr(inp,"set","0").to_int()
-		if set_id<0: return false
-		if set_id==preferred_uv:
-			uv_set=set_id
-			break
-		if uv_set<0 or set_id<uv_set: uv_set=set_id
-	if preferred_uv>=0 and uv_set!=preferred_uv: report.warn("Нет привязанного канала UV DAE · "+label.left(80))
+		if set_id<0 or set_id>2147483647: return false
+		uv_inputs.append(inp)
+		uv_sets.append(set_id)
+	var chosen_uv:Dictionary={}
+	if uv_inputs:
+		var selected:=uv_sets.find(preferred_uv)
+		# Some exporters write set 0 twice for the original UV0 and UV1.
+		# Fall back to the requested ordinal only on duplicate set ids.
+		if selected<0 and preferred_uv>=0 and preferred_uv<uv_inputs.size() and uv_sets.count(uv_sets[preferred_uv])>1:
+			selected=preferred_uv
+		if selected<0:
+			if preferred_uv>=0: report.warn("Нет привязанного канала UV DAE · "+label.left(80))
+			selected=uv_sets.find(uv_sets.min())
+		chosen_uv=uv_inputs[selected]
 	for inp in each(block,"input"):
 		var sem:=attr(inp,"semantic")
 		if sem not in ["POSITION","NORMAL","TEXCOORD"]: continue
+		if sem=="TEXCOORD" and not is_same(inp,chosen_uv): continue
 		var offset:=attr(inp,"offset","0").to_int()
-		var set_id:=attr(inp,"set","0").to_int()
-		if sem=="TEXCOORD" and set_id!=uv_set: continue
 		var ref:=attr(inp,"source").trim_prefix("#")
 		if not sources.has(ref): return false
 		var src:Array=sources[ref]

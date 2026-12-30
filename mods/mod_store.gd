@@ -314,6 +314,7 @@ func commit_package(plan:Dictionary) -> String:
 		return ""
 	var saved:=labels.encode_to_text()
 	labels.set_value("names",m.id,m.name)
+	labels.set_value("partial",m.id,last_report.partial)
 	labels.set_value("choice",m.id,pack.choice)
 	labels.set_value("hash",m.id,pack.job.fingerprint)
 	labels.set_value("cover",m.id,pack.choice.get("cover",""))

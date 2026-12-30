@@ -140,6 +140,16 @@ func read(source,output,settings,file:String,raw:=PackedByteArray()) -> bool:
 	if not stream.valid or stream.at!=raw.size(): return fail("таблица материалов или конец данных")
 	var objects:PackedByteArray=fields[1]
 	var used:={}
+	# A cache may also contain disconnected, unreferenced authoring meshes.
+	# Require a matching part catalogue and a real configuration, never
+	# filter standalone models or map geometry by vehicle conventions.
+	var only_declared:=false
+	if vehicle and config.active_graph and config.parts and config.keep and config.declared.size()>config.keep.size():
+		var known:=0
+		for i in range(0,objects.size(),24):
+			var id:=objects.decode_s32(i)
+			if id>=0 and id<names.size() and config.declared.has(names[id].to_lower()): known+=1
+		only_declared=known>objects.size()/48
 	for i in range(0,objects.size(),24):
 		var name:=objects.decode_s32(i)
 		var count:=objects.decode_s32(i+4)
@@ -147,7 +157,9 @@ func read(source,output,settings,file:String,raw:=PackedByteArray()) -> bool:
 		var node:=objects.decode_s32(i+12)
 		if name<0 or name>=names.size() or node< -1 or node>=poses.size() or first<0 or count<0 or count>meshes.size()-first:
 			return fail("ссылка объекта вне таблицы")
-		if not config.accept(names[name]): continue
+		if vehicle:
+			if not config.accept(names[name],only_declared): continue
+		elif not config.accept(names[name]): continue
 		for k in range(first,first+count):
 			if used.has(k): return fail("пересечение диапазонов сеток")
 			used[k]=true
@@ -158,8 +170,12 @@ func read(source,output,settings,file:String,raw:=PackedByteArray()) -> bool:
 			for j in maxi(1,copies.size()):
 				var placed:Transform3D=config.placement(label,j,pose) if vehicle else pose
 				var display:=label if copies.size()<=1 else label+"_"+str(j)
+				var replacements:Dictionary={}
+				if vehicle:
+					replacements=config.overrides.get(label.to_lower(),{}).get(j,{})
+					if config.cockpit_meshes.has(label.to_lower()): display+="_interior"
 				if vehicle: display=config.vehicle.label(label,j,display)
-				if not emit_mesh(meshes[k],display,Transform3D(AXES,Vector3.ZERO)*placed): return false
+				if not emit_mesh(meshes[k],display,Transform3D(AXES,Vector3.ZERO)*placed,replacements): return false
 			break
 	return emitted>0 or vehicle or fail("нет статических поверхностей")
 
@@ -180,7 +196,7 @@ func hierarchy(nodes:PackedByteArray,rot:PackedByteArray,pos:PackedByteArray) ->
 		poses.append(poses[parent]*pose if parent>=0 else pose)
 	return poses
 
-func emit_mesh(mesh:Array,label:String,pose:Transform3D) -> bool:
+func emit_mesh(mesh:Array,label:String,pose:Transform3D,replacements:Dictionary) -> bool:
 	var vertices:PackedVector3Array=mesh[0].to_vector3_array()
 	var normals:PackedVector3Array=mesh[4].to_vector3_array()
 	var uv:PackedVector2Array=mesh[1].to_vector2_array()
@@ -205,6 +221,7 @@ func emit_mesh(mesh:Array,label:String,pose:Transform3D) -> bool:
 		if not (flags&0x10000000):
 			if material>=materials.size(): return fail("не найден материал")
 			slot=materials[material]
+			slot=replacements.get(slot.to_lower(),slot)
 		var local:=indices.slice(first,previous)
 		var lo:=vertices.size()
 		var hi:=-1

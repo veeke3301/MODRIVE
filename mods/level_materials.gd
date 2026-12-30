@@ -40,7 +40,7 @@ func file_for(desc:Dictionary,keys:Array,base:String) -> String:
 		if ref.to_lower().replace("\\","/").get_file() in ["null.dds","null.png"]: continue
 		var file:=resolve(ref,base)
 		if file: return file
-		level.pack.report.warn("Материал уровня: нет локальной текстуры · "+ref.left(110))
+		level.pack.report.omitted("Материал уровня: нет локальной текстуры · "+ref.left(110))
 	return ""
 
 func read_image(file:String) -> Image:
@@ -48,7 +48,7 @@ func read_image(file:String) -> Image:
 	var pack=level.pack
 	var size:int=pack.byte_size(file)
 	if size<=0 or size>pack.job.budget or pack.zip.expanded_total+size>pack.job.budget*4:
-		pack.report.warn("Достигнут бюджет текстур уровня.")
+		pack.report.omitted("Достигнут бюджет текстур уровня.")
 		return null
 	# Refuse an optional image before the ZIP reader raises a fatal memory
 	# error. Its CRC/path checks remain authoritative for data we actually use.
@@ -61,7 +61,7 @@ func upload(file:String,pic:Image) -> Texture2D:
 	if not pic: return null
 	var remaining:int=decoder.image_limits.limit_pixels-pixels
 	if remaining<1:
-		level.pack.report.warn("Достигнут бюджет текстур уровня.")
+		level.pack.report.omitted("Достигнут бюджет текстур уровня.")
 		return null
 	var dims:=pic.get_size()
 	var target:=dims
@@ -70,7 +70,7 @@ func upload(file:String,pic:Image) -> Texture2D:
 		# Do not leave a material with a misleading 1x1 replacement for an
 		# exhausted texture budget; retain its literal tint or diagnosed fallback.
 		if target.x*target.y<4096 and dims.x*dims.y>=4096:
-			level.pack.report.warn("Достигнут бюджет текстур уровня · "+file.get_file())
+			level.pack.report.omitted("Достигнут бюджет текстур уровня · "+file.get_file())
 			return null
 		pic.resize(target.x,target.y,Image.INTERPOLATE_BILINEAR)
 		level.pack.report.warn("Адаптировано разрешение текстуры уровня · "+file.get_file())
@@ -85,7 +85,7 @@ func image_file(file:String) -> Texture2D:
 	if images.has(file): return images[file]
 	images[file]=null
 	if pixels>=decoder.image_limits.limit_pixels:
-		level.pack.report.warn("Достигнут бюджет текстур уровня · "+file.get_file())
+		level.pack.report.omitted("Достигнут бюджет текстур уровня · "+file.get_file())
 		return null
 	return upload(file,read_image(file))
 

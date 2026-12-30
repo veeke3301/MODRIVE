@@ -228,6 +228,7 @@ func test_forest() -> void:
 	if not cards: return
 	var id:=await store.install_choice(cards[0],self,"",true)
 	expect(not id.is_empty(),"install TER, Forest and CDAE")
+	expect(store.labels.get_value("partial",id,false),"retain partial status when Forest lacks source models")
 	if not id:
 		print(store.last_report.describe())
 		return

@@ -191,7 +191,7 @@ func model(path:String) -> Dictionary:
 	models[path]={}
 	var pack=level.pack
 	if remaining<=0 or pack.byte_size(path)>pack.job.budget*4-pack.zip.expanded_total:
-		pack.report.warn("Пропущены модели окружения: исчерпан бюджет геометрии/распаковки.")
+		pack.report.omitted("Пропущены модели окружения: исчерпан бюджет геометрии/распаковки.")
 		return {}
 	pieces=[]
 	collision_faces=PackedVector3Array()
@@ -208,7 +208,7 @@ func model(path:String) -> Dictionary:
 	if not ok or error or (not current.get_surface_count() and pieces.is_empty() and collision_faces.is_empty()):
 		remaining=before
 		triangles=old_count
-		original.warn("Пропущен объект окружения · "+path.get_file()+(" · "+error.left(100) if error else ""))
+		original.omitted("Пропущен объект окружения · "+path.get_file()+(" · "+error.left(100) if error else ""))
 	else:
 		if current.get_surface_count(): pieces.append(current)
 		var dedicated:ConcavePolygonShape3D
@@ -222,6 +222,7 @@ func model(path:String) -> Dictionary:
 			data.has_bounds=true
 		models[path]=data
 		charges[path]=[before-remaining,triangles-old_count]
+	if local.partial: original.partial=true
 	for note in local.notes:
 		original.warn(path.get_file().left(96)+" · "+note.left(180))
 	pieces=[]

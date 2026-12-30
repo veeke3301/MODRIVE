@@ -1,5 +1,6 @@
 extends RefCounted
 var error := ""
+var partial:=false
 var notes: Array[String] = []
 
 func fail(message: String) -> bool:
@@ -9,6 +10,16 @@ func fail(message: String) -> bool:
 func warn(message: String) -> void:
 	if message not in notes and notes.size() < 12:
 		notes.append(message)
+
+# Preserve the first concrete omission even when the ordinary warning
+# list has already filled up with optional material or script notices.
+func omitted(message:String) -> void:
+	if not partial:
+		partial=true
+		notes.erase(message)
+		notes.push_front(message)
+		if notes.size()>12: notes.pop_back()
+	else: warn(message)
 
 func describe() -> String:
 	return "\n".join(([error] if error else []) + notes)

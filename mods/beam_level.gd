@@ -409,7 +409,7 @@ func read(source,dir:String,staging:bool,collect_forest:=true) -> bool:
 			if pack.report.error or pack.job.cancelled(): return false
 	if pack.report.error or pack.job.cancelled(): return false
 	for reason in skipped:
-		pack.report.warn("%s: %d"%[reason,skipped[reason]])
+		pack.report.omitted("%s: %d"%[reason,skipped[reason]])
 	if terrain.get("terrainFile") is String and terrain.terrainFile:
 		terrain_file=resolve(terrain.terrainFile)
 		if not terrain_file:

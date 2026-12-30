@@ -61,7 +61,7 @@ func read(level) -> bool:
 			if rec is Dictionary and str(rec.get("class","TSForestItemData")).to_lower()=="tsforestitemdata":
 				define(level,rec,config,key)
 	if not types:
-		pack.report.warn("Forest · нет доступных описаний TSForestItemData.")
+		pack.report.omitted("Forest · нет доступных описаний TSForestItemData.")
 		return true
 	var sources:Array[String]=[]
 	for name in pack.names:
@@ -72,14 +72,14 @@ func read(level) -> bool:
 			unavailable+=1
 			continue
 		sources.append(name)
-	if unavailable: pack.report.warn("Forest · нет локальных моделей для %d типов."%unavailable)
+	if unavailable: pack.report.omitted("Forest · нет локальных моделей для %d типов."%unavailable)
 	if not sources:
-		if not unavailable: pack.report.warn("Forest · нет размещений forest4.json.")
+		if not unavailable: pack.report.omitted("Forest · нет размещений forest4.json.")
 		return true
 	side=ceili(float(level.side-1)/Pages.CELLS)
 	bytes_left=mini(MAX_BYTES,pack.job.budget/3)-side*side*4
 	if bytes_left<GROUP_BYTES or not pack.job.headroom(side*side*4+GROUP_BYTES) or heads.resize(side*side)!=OK:
-		pack.report.warn("Forest · мало памяти для индекса участков.")
+		pack.report.omitted("Forest · мало памяти для индекса участков.")
 		return true
 	# Match TerrainPages.cell_key exactly. No file is opened for this grid.
 	var grid:=Pages.new()
@@ -101,10 +101,10 @@ func read(level) -> bool:
 		read_lines(level,grid,name,size,source)
 		if source: source.close()
 		if full:
-			pack.report.warn("Forest · исчерпан бюджет памяти после %d размещений."%count)
+			pack.report.omitted("Forest · исчерпан бюджет памяти после %d размещений."%count)
 			break
-	if invalid: pack.report.warn("Forest · пропущено некорректных записей: %d."%invalid)
-	if outside: pack.report.warn("Forest · за пределами рельефа: %d."%outside)
+	if invalid: pack.report.omitted("Forest · пропущено некорректных записей: %d."%invalid)
+	if outside: pack.report.omitted("Forest · за пределами рельефа: %d."%outside)
 	types.clear()
 	return not pack.report.error and not pack.job.cancelled()
 

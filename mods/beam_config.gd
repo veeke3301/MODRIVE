@@ -1,6 +1,14 @@
 extends RefCounted
 ## Only declarative data. Never load a BeamNG script or resolve a filesystem URI.
 const MaterialFields=preload("res://mods/material_converter.gd")
+const Assembly=preload("res://mods/beam_assembly.gd")
+var assembly:Assembly
+var prop_poses:={}
+var cockpit_meshes:={}
+var overrides:={}
+var unused_count:=0
+var mesh_work:=0
+var use_assembly:=false
 var vehicle:=preload("res://mods/beam_vehicle.gd").new()
 var pack
 var report
@@ -182,7 +190,7 @@ func read(source, output) -> bool:
 				report.warn("Повторное описание детали JBeam · "+key.left(96))
 				continue
 			records_by_part[key]={"common":shared,"slotType":part.get("slotType",""),"slots":part.get("slots",[]),
-				"slots2":part.get("slots2",[]),"variables":part.get("variables",[]),"flexbodies":part.get("flexbodies",[]),"camerasInternal":part.get("camerasInternal",[])}
+				"slots2":part.get("slots2",[]),"props":part.get("props",[]),"variables":part.get("variables",[]),"flexbodies":part.get("flexbodies",[]),"camerasInternal":part.get("camerasInternal",[])}
 	if not resolve_defaults(records_by_part,conf.get("mainPartName",parts.get("main",""))): return false
 	# A shared parts library can describe hundreds of unrelated variants.
 	# Treat it as a library only when the local vehicle has a readable graph.
@@ -195,48 +203,112 @@ func read(source, output) -> bool:
 	for key in records_by_part:
 		var part:Dictionary=records_by_part[key]
 		if part_included(key,part): vehicle.defaults(part.variables)
+	assembly=Assembly.new(vehicle.variables)
 	for key in records_by_part:
 		if pack.job.cancelled(): return false
 		var part:Dictionary=records_by_part[key]
-		var include:=part_included(key,part)
-		if include: vehicle.cameras(part.camerasInternal)
-		if not part.flexbodies is Array: continue
-		var inherited:={}
-		for row in part.flexbodies:
-			if pack.job.cancelled(): return false
-			if row is Dictionary:
-				merge_options(inherited,row)
-				continue
-			if not row is Array or not row or not row[0] is String or row[0]=="mesh": continue
-			var name:String=row[0].to_lower()
-			declared[name]=true
-			if not include: continue
-			for options in selected.get(key,[{}]):
-				var op:Dictionary=options.duplicate(true)
-				merge_options(op,inherited)
-				for i in range(2,row.size()):
-					if row[i] is Dictionary: merge_options(op,row[i])
-				if not place(name,op,row[1] if row.size()>1 else []): return false
-
+		var contexts:Array=selected.get(key,[{}]) if part_included(key,part) else []
+		for options in contexts:
+			vehicle.cameras(part.camerasInternal,assembly,options)
+		for options in contexts if contexts else [null]:
+			var context:={} if options==null else {"ops":options,"vars":options.get("variables",{})}
+			if not flexbodies(part.flexbodies,context) or not props(part.props,context): return false
+	# A complete modular vehicle with selectable parts can include unused
+	# authoring objects in a separate parts library.
+	use_assembly=filter_common and pack.models.size()>1 and not parts.is_empty() and not keep.is_empty() and declared.size()>keep.size()
+	if assembly.unresolved: report.omitted("Нечитаемые координаты JBeam · %d. Положение деталей может отличаться." % assembly.unresolved)
 	if vehicle.eye!=null: builder.doc.asset["extras"]={"modrive_eyes":vehicle.eye}
 	if tables and not declared: report.warn("Нет читаемых flexbodies. Использованы видимые сетки DAE.")
 	return not report.error
 
-func place(name:String,op:Dictionary,groups) -> bool:
-	var pos:=axis(op.get("pos"),Vector3.ZERO)
-	var rot:=axis(op.get("rot"),Vector3.ZERO)*(PI/180.0)
-	var scale:=axis(op.get("scale"),Vector3.ONE)
-	if is_zero_approx(scale.x) or is_zero_approx(scale.y) or is_zero_approx(scale.z):
-		report.warn("Нулевой масштаб детали JBeam · "+name.left(96))
-		return true
+func flexbodies(rows,context:Dictionary) -> bool:
+	if not rows is Array: return true
+	var inherited:={}
+	for row in rows:
+		mesh_work+=1
+		if mesh_work>160000 or pack.job.cancelled(): return report.fail("Превышено число строк геометрии JBeam или импорт отменён.")
+		if row is Dictionary:
+			merge_options(inherited,row)
+			continue
+		if not row is Array or not row or not row[0] is String or not row[0] or row[0]=="mesh": continue
+		var name:String=row[0].to_lower()
+		declared[name]=true
+		if not context: continue
+		var op:Dictionary=context.get("ops",{}).duplicate()
+		merge_options(op,inherited)
+		for i in range(2,row.size()):
+			if row[i] is Dictionary: merge_options(op,row[i])
+		if MaterialFields.flag(op.get("disable")): continue
+		var frame:Dictionary=context.ops.duplicate()
+		Assembly.modifiers(frame,op)
+		var pos:=assembly.vector(op.get("pos"),context.vars)
+		var rot:=assembly.vector(op.get("rot"),context.vars)
+		var scale:=assembly.vector(op.get("scale"),context.vars,Vector3.ONE)
+		if is_zero_approx(scale.x) or is_zero_approx(scale.y) or is_zero_approx(scale.z):
+			report.warn("Нулевой масштаб детали JBeam · "+name.left(96))
+			continue
+		var placement:=assembly.frame(pos,frame,context.vars)*Transform3D(Assembly.rotation(rot).scaled_local(scale),pos)
+		var replace:={}
+		if op.get("materialOverride") is Array:
+			if op.materialOverride.size()>128: return report.fail("Слишком много замен материала JBeam.")
+			for pair in op.materialOverride:
+				if pair is Array and pair.size()>=2 and pair[0] is String and pair[1] is String and pair[0] and pair[1]:
+					replace[pair[0].to_lower()]=pair[1]
+		if not add_instance(name,placement,row[1] if row.size()>1 else [],replace,{}): return false
+	return true
+
+# Props keep their DAE pivot. A static zero-input pose does not run electrics.
+# JBeam global base fields explicitly replace authored position/rotation.
+func props(rows,context:Dictionary) -> bool:
+	if not rows is Array: return true
+	var inherited:={}
+	for row in rows:
+		mesh_work+=1
+		if mesh_work>160000 or pack.job.cancelled(): return report.fail("Превышено число строк геометрии JBeam или импорт отменён.")
+		if row is Dictionary:
+			inherited.merge(row,true)
+			continue
+		if not row is Array or row.size()<2 or not row[1] is String or not row[1]: continue
+		var name:String=row[1].to_lower()
+		if name in ["mesh","spotlight","pointlight"]: continue
+		declared[name]=true
+		if not context: continue
+		var op:=inherited.duplicate()
+		for i in range(12,row.size()):
+			if row[i] is Dictionary: op.merge(row[i],true)
+		if MaterialFields.flag(op.get("disable")): continue
+		var pose:={}
+		for key in ["baseTranslationGlobal","baseTranslationGlobalElastic","baseTranslationGlobalRigid"]:
+			if op.get(key) is Dictionary:
+				pose["position"]=assembly.vector(op[key],context.vars)
+				break
+		if op.get("baseRotationGlobal") is Dictionary:
+			pose["rotation"]=Basis.from_euler(assembly.vector(op.baseRotationGlobal,context.vars)*(PI/180.0),EULER_ORDER_YZX)
+		var frame:Dictionary=context.ops.duplicate()
+		Assembly.modifiers(frame,op)
+		var where:=assembly.frame(pose.get("position",Vector3.ZERO),frame,context.vars)
+		if row[0] is String and row[0]=="steering": cockpit_meshes[name]=true
+		if not add_instance(name,where,[],{},pose): return false
+	return true
+
+func add_instance(name:String,placement:Transform3D,groups,replace:Dictionary,prop:Dictionary) -> bool:
 	keep[name]=true
 	if not transforms.has(name): transforms[name]=[]
-	var placement:=Transform3D(Basis.from_euler(rot).scaled_local(scale),pos)
-	var index:int=transforms[name].find(placement)
+	var index:=-1
+	for i in transforms[name].size():
+		if transforms[name][i]==placement and prop_poses.get(name,{}).get(i,{})==prop and overrides.get(name,{}).get(i,{})==replace:
+			index=i
+			break
 	if index<0:
 		if transforms[name].size()>=64: return report.fail("Слишком много копий детали · "+name)
 		index=transforms[name].size()
 		transforms[name].append(placement)
+	if replace:
+		if not overrides.has(name): overrides[name]={}
+		overrides[name][index]=replace
+	if prop:
+		if not prop_poses.has(name): prop_poses[name]={}
+		prop_poses[name][index]=prop
 	vehicle.remember_group(name,index,groups)
 	return true
 
@@ -283,7 +355,7 @@ func resolve_defaults(records:Dictionary,main_part) -> bool:
 				report.warn("Нет подходящей детали JBeam · "+choice.left(96))
 				choice=row.default
 				if not choice is String or not fits_slot(records,choice,row.types): continue
-			var options:Dictionary=current[1].duplicate(true)
+			var options:Dictionary=current[1].duplicate()
 			merge_options(options,row.options)
 			if not enqueue(queue,choice,options,current[2]+1): return false
 	return true
@@ -334,7 +406,7 @@ static func slot_rows(part:Dictionary) -> Array:
 			if item.get("allowTypes") is Array:
 				for value in item.allowTypes:
 					if value is String: types.append(value)
-			var options:=inherited.duplicate(true)
+			var options:=inherited.duplicate()
 			merge_options(options,item)
 			result.append({"name":name,"default":item.get("default",item.get("defaultPart","")),"types":types,"options":options})
 	return result
@@ -352,47 +424,58 @@ func part_included(key:String,part:Dictionary) -> bool:
 	return true
 
 static func merge_options(target:Dictionary,source:Dictionary) -> void:
+	Assembly.modifiers(target,source)
+	if source.get("materialOverride") is Array: target["materialOverride"]=source.materialOverride
+	if source.get("variables") is Dictionary:
+		var locals:Dictionary=target.get("variables",{}).duplicate()
+		for key in source.variables:
+			var number=source.variables[key]
+			if locals.size()<128 and key is String and key.length()<=128 and (number is int or number is float) and is_finite(number):
+				locals[key]=number
+		target["variables"]=locals
 	for key in ["pos","rot","scale"]:
 		var value=source.get(key)
 		if not value is Dictionary and not (value is Array and value.size()==3): continue
-		var out:Dictionary=target.get(key,{})
+		var out:Dictionary=target.get(key,{}).duplicate()
 		for i in 3:
 			var coord:String=["x","y","z"][i]
 			var v=value.get(coord) if value is Dictionary else value[i]
 			if v is float or v is int or (v is String and v.length()<=128): out[coord]=v
 		target[key]=out
 
-func axis(raw, fallback:Vector3) -> Vector3:
-	if not raw is Dictionary and not (raw is Array and raw.size()==3): return fallback
-	var result:=fallback
-	for i in 3:
-		var v=raw.get(["x","y","z"][i]) if raw is Dictionary else raw[i]
-		if v is String and v.begins_with("$") and not v.begins_with("$="): v=vehicle.variables.get(v)
-		if (v is float or v is int) and is_finite(v) and absf(v)<10000: result[i]=v
-	return result
-
 func placement(label:String,index:int,pose:Transform3D) -> Transform3D:
 	var name:=label.to_lower()
 	if not transforms.has(name): return pose
+	var prop:Dictionary=prop_poses.get(name,{}).get(index,{})
+	if prop.has("position"): pose.origin=prop.position
+	if prop.has("rotation"): pose.basis=prop.rotation.scaled_local(pose.basis.get_scale())
 	return transforms[name][index]*pose
 
 func finish() -> void:
+	var missing:=PackedStringArray()
 	for name in keep:
-		if not observed.has(name): report.warn("Нет сетки для детали · "+name.left(96))
+		if not observed.has(name):
+			if vehicle.wheel_groups.has(name): missing.insert(0,name.left(96))
+			else: missing.append(name.left(96))
+	if missing: report.omitted("Неполная сборка · нет сеток DAE · %d · %s" % [missing.size(),", ".join(missing.slice(0,4))])
+	if unused_count: report.warn("Не задействованы в сборке JBeam · %d сеток DAE." % unused_count)
 
-func accept(label:String) -> bool:
+func accept(label:String,only_declared:=use_assembly) -> bool:
 	var name:=label.to_lower()
 	observed[name]=true
-	if name.begins_with("colmesh") or name.begins_with("collision_"): return false
+	if name.begins_with("loscol") or name.begins_with("colmesh") or name.begins_with("collision_"): return false
 	if declared.has(name) and not keep.has(name):
 		skip_count+=1
+		return false
+	if only_declared and not declared.has(name):
+		unused_count+=1
 		return false
 	return true
 
 func resolve(ref:String, base:String) -> String:
 	if ref.replace("\\","/").get_file().to_lower() in ["null.dds","null.png"]: return ""
 	var file:=MaterialFields.resolve_local(pack,ref,base,"",by_file)
-	if not file: report.warn("Нет доступной текстуры в архиве · "+ref.left(110))
+	if not file: report.omitted("Нет доступной текстуры в архиве · "+ref.left(110))
 	return file
 
 func map_file(desc:Dictionary, keys:Array, base:String) -> String:
@@ -438,6 +521,14 @@ func material(label:String, source:Dictionary, base:String) -> Dictionary:
 	var fallback:=map_file(source,["baseColorMap","colorMap","diffuseMap"],source_base) if desc!=source else ""
 	if not diffuse: diffuse=fallback
 	var opacity_map:=map_file(desc,["opacityMap"],base)
+	# Combined diffuse/opacity output has one UV channel. Exporters can
+	# explicitly request a decal channel even when DAE repeats the set id.
+	for key in ["baseColorMap","colorMap","diffuseMap","opacityMap","normalMap"]:
+		if not desc.get(key) is String or not desc[key]: continue
+		var uv=desc.get(key+"UseUV")
+		if not (uv is int or uv is float) or not is_finite(uv) or uv<0 or uv>31 or int(uv)!=uv: continue
+		if not out.has("uv"): out["uv"]=int(uv)
+		elif out.uv!=int(uv): report.warn("Разные каналы UV материала · "+label.left(80))
 	if opacity_map:
 		out["diffuse"]=builder.combine_maps(diffuse,opacity_map,true)
 		if out.diffuse<0 and fallback and fallback!=diffuse: out.diffuse=builder.combine_maps(fallback,opacity_map,true)
